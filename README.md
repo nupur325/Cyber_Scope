@@ -112,3 +112,22 @@ Shivam Jaiswal - 2601081
 
 Project: Security Telemetry Health & Visibility Analytics
 Domain: Cybersecurity | Data Analytics | Machine Learning
+
+# Working
+Design
+
+The application screens are being designed in Figma before development:
+Login
+Forgot Password
+Reset Password
+Dashboard
+Telemetry Upload
+Telemetry Sources
+Analysis
+Reports
+
+
+Development:
+
+The frontend is being developed using React and Vite. The project includes a shared layout, sidebar navigation, header, and separate pages for each module.
+Development is in progress. The frontend pages and backend features will be added and updated as the project continues.
