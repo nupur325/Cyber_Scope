@@ -104,7 +104,7 @@ Live log streaming and direct SIEM integration are outside the initial implement
 
 
 9. Contributors
-Academic Group Project – Team of Two
+Academic Group Project – Team of Two.
 
 Nupur Khade - 2601098
 
@@ -132,4 +132,5 @@ Development:
 
 The frontend is being developed using React and Vite. 
 The project includes a shared layout, sidebar navigation, header, and separate pages for each module. Currently checking page redirection.
-Development is in progress. The frontend pages and backend features will be added and updated as the project continues.S
+Development is in progress. The frontend pages and backend features will be added and updated as the project continues.
+
