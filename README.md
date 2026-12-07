@@ -134,3 +134,7 @@ The frontend is being developed using React and Vite.
 The project includes a shared layout, sidebar navigation, header, and separate pages for each module. Currently checking page redirection.
 Development is in progress. The frontend pages and backend features will be added and updated as the project continues.
 
+The backend is being developed using FastAPI.
+The backend is being tested for responsiveness. 
+Backend is responsing successfuly.
+Development is in progress...
