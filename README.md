@@ -127,14 +127,55 @@ Analysis
 Reports
 
 
-Development:
-
+# Development:
+## Frontend Development
 
 The frontend is being developed using React and Vite. 
 The project includes a shared layout, sidebar navigation, header, and separate pages for each module. Currently checking page redirection.
 Development is in progress. The frontend pages and backend features will be added and updated as the project continues.
 
-The backend is being developed using FastAPI.
-The backend is being tested for responsiveness. 
-Backend is responsing successfuly.
-Development is in progress...
+## Backend Development
+
+The backend is being developed using **FastAPI (Python)**.
+
+### Database Setup
+
+PostgreSQL 19 was installed and configured using pgAdmin 4.
+A database named `cyberscope_db` was created with the following structure:
+- 19 database tables
+- 159 columns
+- 19 primary keys
+- 38 foreign key relationships
+
+The database includes tables for company management, user authentication, role-based permissions, telemetry sources, Google Drive integration, data ingestion, analysis, anomalies, visibility findings, and reports.
+
+### Database Connection
+
+The FastAPI backend was successfully connected to PostgreSQL using:
+- SQLAlchemy
+- psycopg2-binary
+- python-dotenv
+
+The database configuration is maintained separately in a `.env` file to keep credentials out of the source code.
+
+### Backend Testing
+
+The following API endpoints were implemented and tested successfully:
+| Endpoint | Purpose |
+|---|---|
+| `/` | Checks backend availability |
+| `/test-db` | Tests PostgreSQL connectivity |
+| `/test-tables` | Retrieves the existing database table names |
+
+The `/test-tables` endpoint successfully retrieved all 19 database tables.
+
+### Current Backend Progress
+
+- PostgreSQL database setup completed.
+- Database schema and relationships verified.
+- FastAPI and PostgreSQL connection established.
+- Database session configuration implemented.
+- SQLAlchemy model package structure created.
+- SQLAlchemy model implementation is in progress.
+
+Development is ongoing...
