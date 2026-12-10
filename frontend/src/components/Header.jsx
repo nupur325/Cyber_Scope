@@ -1,28 +1,46 @@
+import { Link, useNavigate } from 'react-router-dom';
 
-import { Bell, UserRound } from "lucide-react";
+function getStoredUser() {
+  try {
+    const raw = localStorage.getItem('user');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
-function Header({ title }) {
+function Header({ section = 'Monitor', title = 'Dashboard' }) {
+  const navigate = useNavigate();
+  const token = localStorage.getItem('token');
+  const user = getStoredUser();
+
+  const handleLogout = () => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    navigate('/login');
+  };
+
   return (
     <header className="header">
-      <div className="header-title">
-        <h1>{title}</h1>
+      <div className="header-breadcrumb">
+        <span className="header-breadcrumb-section">{section} /</span>
+        <span className="header-breadcrumb-page">{title}</span>
       </div>
 
       <div className="header-actions">
-        <button className="icon-button" aria-label="Notifications">
-          <Bell size={20} />
-        </button>
+        <span className="header-user">
+          {user?.full_name ? user.full_name : 'SOC Analyst'}
+        </span>
 
-        <div className="user-profile">
-          <div className="user-avatar">
-            <UserRound size={18} />
-          </div>
-
-          <div className="user-info">
-            <span className="user-name">User</span>
-            <span className="user-role">SOC Analyst</span>
-          </div>
-        </div>
+        {token ? (
+          <button type="button" className="header-auth-btn" onClick={handleLogout}>
+            Logout
+          </button>
+        ) : (
+          <Link to="/login" className="header-auth-btn">
+            Login
+          </Link>
+        )}
       </div>
     </header>
   );
