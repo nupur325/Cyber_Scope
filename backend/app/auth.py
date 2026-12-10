@@ -1,6 +1,11 @@
 from datetime import datetime, timedelta, timezone
+import json
 import os
 import re
+import secrets
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import bcrypt
 import jwt
@@ -14,6 +19,8 @@ from app.models.user import User
 JWT_SECRET = os.getenv("JWT_SECRET")
 if not JWT_SECRET:
     raise ValueError("JWT_SECRET is not configured in .env")
+
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
 
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_HOURS = 24
@@ -32,6 +39,10 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+
+
+class GoogleAuthRequest(BaseModel):
+    credential: str
 
 
 def hash_password(plain_password: str) -> str:
@@ -130,6 +141,75 @@ def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
+
+    token = create_access_token(user)
+
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email,
+        },
+    }
+
+
+def verify_google_id_token(id_token: str) -> dict:
+    """Verify a Google ID token using Google's tokeninfo endpoint."""
+    if not GOOGLE_CLIENT_ID:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Google Sign-In is not configured. Add GOOGLE_CLIENT_ID to backend/.env.",
+        )
+
+    query = urllib.parse.urlencode({"id_token": id_token})
+    url = f"https://oauth2.googleapis.com/tokeninfo?{query}"
+
+    try:
+        with urllib.request.urlopen(url, timeout=8) as resp:
+            token_info = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google credential.",
+        ) from exc
+
+    if token_info.get("aud") != GOOGLE_CLIENT_ID:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google token audience mismatch.",
+        )
+
+    if str(token_info.get("email_verified")).lower() != "true" or not token_info.get("email"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Google account email is not verified.",
+        )
+
+    return token_info
+
+
+@router.post("/google")
+def google_login(payload: GoogleAuthRequest, db: Session = Depends(get_db)):
+    if not payload.credential.strip():
+        raise HTTPException(status_code=400, detail="Google credential is required.")
+
+    token_info = verify_google_id_token(payload.credential.strip())
+    email = token_info["email"].strip().lower()
+    full_name = (token_info.get("name") or email.split("@")[0]).strip()[:100]
+
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        # Store an unguessable password hash so the standard users table schema stays unchanged
+        user = User(
+            full_name=full_name,
+            email=email,
+            password_hash=hash_password(secrets.token_urlsafe(32)),
+        )
+        db.add(user)
+        db.commit()
+        db.refresh(user)
 
     token = create_access_token(user)
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import logoRingIcon from '../assets/figma/logo-ring.svg';
+import GoogleAuthButton from '../components/GoogleAuthButton';
 import '../styles/auth.css';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
@@ -168,6 +169,8 @@ function Register() {
             {loading ? 'Creating account...' : 'Register'}
           </button>
         </form>
+
+        <GoogleAuthButton onError={setError} disabled={loading} />
 
         <p className="auth-footer">
           Already have an account?{' '}
