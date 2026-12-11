@@ -1,129 +1,136 @@
 import { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import logoRingIcon from '../assets/figma/logo-ring.svg';
-import GoogleAuthButton from '../components/GoogleAuthButton';
-import '../styles/auth.css';
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+import AuthSplitLayout from '../components/AuthSplitLayout';
+import { apiRequest, isValidEmail, saveAuthSession } from '../utils/api';
 
 function Login() {
   const navigate = useNavigate();
   const location = useLocation();
   const successMessage = location.state?.successMessage || '';
+  const routeErrorMessage = location.state?.errorMessage || '';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
+  const [rememberMe, setRememberMe] = useState(false);
+  const [error, setError] = useState(routeErrorMessage);
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
 
-    if (!email.trim() || !password) {
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !password) {
       setError('Please enter both email and password.');
+      return;
+    }
+
+    if (!isValidEmail(trimmedEmail)) {
+      setError('Please enter a valid email address.');
       return;
     }
 
     setLoading(true);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/auth/login`, {
+      const data = await apiRequest('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          email: email.trim(),
+        body: {
+          email: trimmedEmail,
           password,
-        }),
+          remember_me: rememberMe,
+        },
       });
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        setError(data.detail || 'Invalid email or password.');
+      if (!data?.access_token) {
+        setError('Login failed: no access token returned.');
         return;
       }
 
-      localStorage.setItem('token', data.access_token);
-      localStorage.setItem('user', JSON.stringify(data.user));
+      saveAuthSession(data.access_token, data.user, rememberMe);
       navigate('/dashboard');
-    } catch {
-      setError('Unable to connect to the server. Make sure the backend is running.');
+    } catch (err) {
+      setError(err.message || 'Invalid email or password.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="auth-page">
-      <div className="auth-card">
-        <div className="auth-brand">
-          <div className="auth-brand-mark">
-            <img src={logoRingIcon} alt="" width={12} height={12} aria-hidden="true" />
-          </div>
-          <span className="auth-brand-name">CyberScope</span>
+    <AuthSplitLayout showTagline>
+      <h2 className="auth-title">Welcome back</h2>
+      <p className="auth-subtitle">Sign in to your CyberScope account</p>
+
+      {successMessage && !error && (
+        <div className="auth-alert auth-alert-success" role="status">
+          {successMessage}
+        </div>
+      )}
+
+      {error && (
+        <div className="auth-alert auth-alert-error" role="alert">
+          {error}
+        </div>
+      )}
+
+      <form className="auth-form" onSubmit={handleSubmit}>
+        <div className="auth-field">
+          <label htmlFor="login-email" className="auth-label">
+            Company Email address
+          </label>
+          <input
+            id="login-email"
+            type="email"
+            className="auth-input"
+            placeholder="Enter your email address"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete="email"
+          />
         </div>
 
-        <h1 className="auth-title">Sign in</h1>
-        <p className="auth-subtitle">Access your security telemetry dashboard</p>
+        <div className="auth-field">
+          <label htmlFor="login-password" className="auth-label">
+            Password
+          </label>
+          <input
+            id="login-password"
+            type="password"
+            className="auth-input"
+            placeholder="Enter your password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+          />
+        </div>
 
-        {successMessage && !error && (
-          <div className="auth-alert auth-alert-success" role="status">
-            {successMessage}
-          </div>
-        )}
-
-        {error && (
-          <div className="auth-alert auth-alert-error" role="alert">
-            {error}
-          </div>
-        )}
-
-        <form className="auth-form" onSubmit={handleSubmit}>
-          <div className="auth-field">
-            <label htmlFor="login-email" className="auth-label">
-              Email
-            </label>
+        <div className="auth-options-row">
+          <label className="auth-checkbox-label">
             <input
-              id="login-email"
-              type="email"
-              className="auth-input"
-              placeholder="analyst@cyberscope.io"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              autoComplete="email"
+              type="checkbox"
+              className="auth-checkbox"
+              checked={rememberMe}
+              onChange={(e) => setRememberMe(e.target.checked)}
             />
-          </div>
+            <span>Remember me</span>
+          </label>
 
-          <div className="auth-field">
-            <label htmlFor="login-password" className="auth-label">
-              Password
-            </label>
-            <input
-              id="login-password"
-              type="password"
-              className="auth-input"
-              placeholder="Enter your password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-            />
-          </div>
-
-          <button type="submit" className="auth-button" disabled={loading}>
-            {loading ? 'Logging in...' : 'Login'}
-          </button>
-        </form>
-
-        <GoogleAuthButton onError={setError} disabled={loading} />
-
-        <p className="auth-footer">
-          Don&apos;t have an account?{' '}
-          <Link to="/register" className="auth-link">
-            Register
+          <Link to="/forgot-password" className="auth-link">
+            Forgot password?
           </Link>
-        </p>
-      </div>
-    </div>
+        </div>
+
+        <button type="submit" className="auth-button" disabled={loading}>
+          {loading ? 'Signing in...' : 'Sign In'}
+        </button>
+      </form>
+
+      <p className="auth-footer">
+        Don&apos;t have an account?{' '}
+        <Link to="/register" className="auth-link">
+          Register
+        </Link>
+      </p>
+    </AuthSplitLayout>
   );
 }
 
