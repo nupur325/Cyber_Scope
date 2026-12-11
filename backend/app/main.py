@@ -1,3 +1,6 @@
+import os
+
+from dotenv import load_dotenv
 import jwt
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -8,7 +11,12 @@ from app.auth import decode_access_token, router as auth_router
 from app.database import Base, engine
 from app.models import User  # noqa: F401 - ensures User table is registered
 
-# Create database tables if they do not exist yet
+# Load environment variables from backend/.env regardless of working directory
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+load_dotenv(os.path.join(BASE_DIR, ".env"))
+load_dotenv()
+
+# Non-destructive: creates missing tables only, never drops or alters existing tables
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
@@ -26,7 +34,8 @@ PUBLIC_PATHS = {
     "/openapi.json",
     "/api/auth/register",
     "/api/auth/login",
-    "/api/auth/google",
+    "/api/auth/forgot-password",
+    "/api/auth/reset-password",
 }
 
 
@@ -68,15 +77,28 @@ async def jwt_auth_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+# Configure CORS origins from environment variables (with local dev port support)
+raw_cors_origins = os.getenv("CORS_ORIGINS", "")
+configured_origins = [
+    origin.strip() for origin in raw_cors_origins.split(",") if origin.strip()
+]
+default_dev_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+allowed_origins = list(dict.fromkeys(configured_origins or default_dev_origins))
+cors_origin_regex = os.getenv(
+    "CORS_ORIGIN_REGEX",
+    r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+)
+
 # Register CORS after JWT middleware so error responses also include CORS headers
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ],
+    allow_origins=allowed_origins,
+    allow_origin_regex=cors_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
