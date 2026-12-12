@@ -1,18 +1,31 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
 import logging
 import os
 import re
+import secrets
+import uuid
 
 import bcrypt
 from dotenv import load_dotenv
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.emailer import send_password_reset_otp_email
+from app.models.access import UserAccess
 from app.models.user import User
+from app.rbac import (
+    FULL_PERMISSIONS,
+    ensure_primary_super_admin,
+    get_or_create_user_access,
+    serialize_user_with_access,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +44,12 @@ if not JWT_SECRET:
 JWT_ALGORITHM = "HS256"
 JWT_EXPIRE_HOURS = 24
 JWT_REMEMBER_DAYS = 7
+OTP_EXPIRE_MINUTES = 10
+MAX_OTP_ATTEMPTS = 5
 MAX_BCRYPT_BYTES = 72
 EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+OTP_REGEX = re.compile(r"^\d{6}$")
+_OTP_FAILED_ATTEMPTS: dict[str, int] = {}
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -54,6 +71,12 @@ class ForgotPasswordRequest(BaseModel):
     email: str
 
 
+class VerifyResetOtpRequest(BaseModel):
+    email: str
+    otp: str
+    otp_challenge: str
+
+
 class ResetPasswordRequest(BaseModel):
     token: str
     new_password: str
@@ -64,12 +87,22 @@ class UpdateProfileRequest(BaseModel):
     full_name: str
 
 
-def serialize_user(user: User) -> dict:
+class VerifyEmailRequest(BaseModel):
+    token: str
+
+
+def serialize_user(user: User, db: Session | None = None) -> dict:
     """Return safe public user fields without exposing password_hash."""
+    if db is not None:
+        return serialize_user_with_access(user, db)
     return {
         "id": user.id,
         "full_name": user.full_name,
         "email": user.email,
+        "role": "admin",
+        "permissions": dict(FULL_PERMISSIONS),
+        "email_confirmed": True,
+        "is_active": True,
     }
 
 
@@ -111,14 +144,26 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
     return bcrypt.checkpw(password_bytes, password_hash.encode("utf-8"))
 
 
-def create_access_token(user: User, remember_me: bool = False) -> str:
+def create_access_token(user: User, remember_me: bool = False, role: str = "admin") -> str:
     """Generate a signed JWT token containing basic user claims."""
     lifetime = timedelta(days=JWT_REMEMBER_DAYS) if remember_me else timedelta(hours=JWT_EXPIRE_HOURS)
     payload = {
         "sub": str(user.id),
         "email": user.email,
         "full_name": user.full_name,
+        "role": role,
         "exp": datetime.now(timezone.utc) + lifetime,
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def create_email_verify_token(user: User) -> str:
+    """Generate a 48-hour signed JWT token for email setup/confirmation."""
+    payload = {
+        "sub": str(user.id),
+        "email": user.email,
+        "purpose": "email_confirmation",
+        "exp": datetime.now(timezone.utc) + timedelta(hours=48),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
@@ -155,6 +200,10 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
             detail="An account with this email already exists.",
         )
 
+    ensure_primary_super_admin(db)
+    has_any_user = db.query(User).first() is not None
+    assigned_role = "admin" if has_any_user else "super_admin"
+
     new_user = User(
         full_name=full_name,
         email=email,
@@ -162,6 +211,17 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
     )
     try:
         db.add(new_user)
+        db.flush()
+        db.add(
+            UserAccess(
+                user_id=new_user.id,
+                role=assigned_role,
+                created_by_user_id=None,
+                permissions=json.dumps(FULL_PERMISSIONS),
+                email_confirmed=True,
+                is_active=True,
+            )
+        )
         db.commit()
         db.refresh(new_user)
     except IntegrityError as exc:
@@ -173,7 +233,7 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
 
     return {
         "message": "Registration successful. Please log in.",
-        "user": serialize_user(new_user),
+        "user": serialize_user(new_user, db),
     }
 
 
@@ -195,22 +255,62 @@ def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
             detail="Invalid email or password.",
         )
 
-    token = create_access_token(user, remember_me=payload.remember_me)
+    access = get_or_create_user_access(user, db)
+    if not access.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been disabled by an administrator.",
+        )
+
+    if not access.email_confirmed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Please confirm your email address using the confirmation link before signing in.",
+        )
+
+    token = create_access_token(user, remember_me=payload.remember_me, role=access.role)
 
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": serialize_user(user),
+        "user": serialize_user(user, db),
     }
 
 
-def create_reset_token(user: User) -> str:
-    """Generate a short-lived JWT token for password reset."""
+def _password_fingerprint(password_hash: str) -> str:
+    """Short hash of current password_hash so OTP/reset tokens become one-time-use automatically."""
+    return hashlib.sha256((password_hash or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _compute_otp_mac(user_id: int, otp: str, pw_fp: str, jti: str) -> str:
+    raw = f"{user_id}:{otp}:{pw_fp}:{jti}".encode("utf-8")
+    return hmac.new(JWT_SECRET.encode("utf-8"), raw, hashlib.sha256).hexdigest()
+
+
+def create_reset_token(user: User, pw_fp: str | None = None) -> str:
+    """Generate a short-lived single-use JWT token for password reset."""
     payload = {
         "sub": str(user.id),
         "email": user.email,
+        "pw_fp": pw_fp or _password_fingerprint(user.password_hash),
         "purpose": "password_reset",
         "exp": datetime.now(timezone.utc) + timedelta(minutes=15),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def create_otp_challenge_token(user: User, otp_code: str) -> str:
+    """Create a signed 10-minute OTP challenge without storing OTP rows in DB."""
+    jti = uuid.uuid4().hex[:16]
+    pw_fp = _password_fingerprint(user.password_hash)
+    payload = {
+        "sub": str(user.id),
+        "email": user.email,
+        "jti": jti,
+        "pw_fp": pw_fp,
+        "otp_mac": _compute_otp_mac(user.id, otp_code, pw_fp, jti),
+        "purpose": "password_reset_otp",
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=OTP_EXPIRE_MINUTES),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
@@ -228,9 +328,104 @@ def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db
             detail="No account found with this email address.",
         )
 
-    reset_token = create_reset_token(user)
+    otp_code = f"{secrets.randbelow(900000) + 100000}"
+    otp_challenge = create_otp_challenge_token(user, otp_code)
+    email_res = send_password_reset_otp_email(
+        to_email=user.email,
+        full_name=user.full_name,
+        otp_code=otp_code,
+        expire_minutes=OTP_EXPIRE_MINUTES,
+    )
+
+    msg = (
+        f"A 6-digit OTP has been sent to {user.email}. Check your inbox (valid for {OTP_EXPIRE_MINUTES} minutes)."
+        if email_res["sent"]
+        else f"6-digit OTP generated for {user.email}. {email_res['detail']}"
+    )
+
+    response = {
+        "message": msg,
+        "email": user.email,
+        "otp_challenge": otp_challenge,
+        "email_sent": email_res["sent"],
+        "expires_in_minutes": OTP_EXPIRE_MINUTES,
+    }
+    if email_res.get("dev_otp"):
+        response["dev_otp"] = email_res["dev_otp"]
+    return response
+
+
+@router.post("/verify-reset-otp")
+def verify_reset_otp(payload: VerifyResetOtpRequest, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    otp = (payload.otp or "").strip()
+    challenge_token = (payload.otp_challenge or "").strip()
+
+    if not OTP_REGEX.match(otp):
+        raise HTTPException(status_code=400, detail="Please enter a valid 6-digit OTP.")
+
+    if not challenge_token:
+        raise HTTPException(status_code=400, detail="OTP session is missing. Please request a new OTP.")
+
+    try:
+        decoded = decode_access_token(challenge_token)
+        if decoded.get("purpose") != "password_reset_otp":
+            raise HTTPException(status_code=400, detail="Invalid OTP session.")
+        user_id = int(decoded["sub"])
+        token_email = str(decoded["email"]).lower()
+        jti = str(decoded["jti"])
+        pw_fp = str(decoded["pw_fp"])
+        expected_mac = str(decoded["otp_mac"])
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="OTP has expired. Please request a new OTP.",
+        ) from exc
+    except (jwt.InvalidTokenError, KeyError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid OTP session.") from exc
+
+    if token_email != email:
+        raise HTTPException(status_code=400, detail="Email does not match the requested OTP.")
+
+    failed_count = _OTP_FAILED_ATTEMPTS.get(jti, 0)
+    if failed_count >= MAX_OTP_ATTEMPTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Too many incorrect OTP attempts. Please request a new OTP.",
+        )
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    current_pw_fp = _password_fingerprint(user.password_hash)
+    if current_pw_fp != pw_fp:
+        raise HTTPException(
+            status_code=400,
+            detail="This OTP has already been used. Please request a new OTP.",
+        )
+
+    provided_mac = _compute_otp_mac(user.id, otp, pw_fp, jti)
+    if not hmac.compare_digest(expected_mac, provided_mac):
+        if len(_OTP_FAILED_ATTEMPTS) > 500:
+            _OTP_FAILED_ATTEMPTS.clear()
+        failed_count += 1
+        _OTP_FAILED_ATTEMPTS[jti] = failed_count
+        remaining = MAX_OTP_ATTEMPTS - failed_count
+        if remaining <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Too many incorrect OTP attempts. Please request a new OTP.",
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incorrect OTP. {remaining} attempt(s) remaining.",
+        )
+
+    _OTP_FAILED_ATTEMPTS.pop(jti, None)
+    reset_token = create_reset_token(user, pw_fp=current_pw_fp)
     return {
-        "message": "Password reset link generated. Use the link below to set a new password.",
+        "message": "OTP verified successfully. Please enter your new password.",
         "reset_token": reset_token,
     }
 
@@ -251,6 +446,7 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
         if decoded.get("purpose") != "password_reset":
             raise HTTPException(status_code=400, detail="Invalid password reset token.")
         user_id = int(decoded["sub"])
+        pw_fp = decoded.get("pw_fp")
     except jwt.ExpiredSignatureError as exc:
         raise HTTPException(
             status_code=400,
@@ -266,10 +462,62 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
     if not user:
         raise HTTPException(status_code=404, detail="User account not found.")
 
+    if pw_fp and pw_fp != _password_fingerprint(user.password_hash):
+        raise HTTPException(
+            status_code=400,
+            detail="This reset session has already been used. Please request a new OTP.",
+        )
+
     user.password_hash = hash_password(new_password)
     db.commit()
 
     return {"message": "Password reset successful. Please sign in with your new password."}
+
+
+def _confirm_email_from_token(token: str, db: Session) -> dict:
+    clean_token = (token or "").strip()
+    if not clean_token:
+        raise HTTPException(status_code=400, detail="Verification token is missing.")
+
+    try:
+        decoded = decode_access_token(clean_token)
+        if decoded.get("purpose") != "email_confirmation":
+            raise HTTPException(status_code=400, detail="Invalid email confirmation token.")
+        user_id = int(decoded["sub"])
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Confirmation link has expired. Ask your administrator to recreate or resend access.",
+        ) from exc
+    except (jwt.InvalidTokenError, KeyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid email confirmation token.",
+        ) from exc
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    access = get_or_create_user_access(user, db)
+    access.email_confirmed = True
+    db.commit()
+
+    return {
+        "message": "Email confirmed successfully! You can now sign in to CyberScope.",
+        "email": user.email,
+        "role": access.role,
+    }
+
+
+@router.get("/verify-email")
+def verify_email_get(token: str = Query(...), db: Session = Depends(get_db)):
+    return _confirm_email_from_token(token, db)
+
+
+@router.post("/verify-email")
+def verify_email_post(payload: VerifyEmailRequest, db: Session = Depends(get_db)):
+    return _confirm_email_from_token(payload.token, db)
 
 
 @router.get("/me")
@@ -289,7 +537,14 @@ def get_current_user(request: Request, db: Session = Depends(get_db)):
             detail="User account no longer exists.",
         )
 
-    return {"user": serialize_user(user)}
+    access = get_or_create_user_access(user, db)
+    if not access.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Account is disabled.",
+        )
+
+    return {"user": serialize_user(user, db)}
 
 
 @router.put("/profile")
@@ -324,9 +579,10 @@ def update_profile(
     db.commit()
     db.refresh(user)
 
-    updated_token = create_access_token(user)
+    access = get_or_create_user_access(user, db)
+    updated_token = create_access_token(user, role=access.role)
     return {
         "message": "Profile updated successfully.",
         "access_token": updated_token,
-        "user": serialize_user(user),
+        "user": serialize_user(user, db),
     }

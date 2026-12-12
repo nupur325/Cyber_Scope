@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import asynccontextmanager
 import os
 
 from dotenv import load_dotenv
@@ -7,9 +9,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.access import router as access_router
 from app.auth import decode_access_token, router as auth_router
-from app.database import Base, engine
-from app.models import User  # noqa: F401 - ensures User table is registered
+from app.database import Base, SessionLocal, engine
+from app.ingestion import router as ingestion_router, run_due_automated_syncs
+from app.models import (  # noqa: F401 - ensures all tables are registered
+    ExternalDriveSource,
+    IngestionUpload,
+    SystemSetting,
+    User,
+    UserAccess,
+)
+from app.rbac import ensure_primary_super_admin
 
 # Load environment variables from backend/.env regardless of working directory
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -19,10 +30,44 @@ load_dotenv()
 # Non-destructive: creates missing tables only, never drops or alters existing tables
 Base.metadata.create_all(bind=engine)
 
+
+async def _automated_drive_sync_loop():
+    """Periodically poll enabled external drives/sheets and ingest due telemetry batches."""
+    while True:
+        await asyncio.sleep(60)
+        db = SessionLocal()
+        try:
+            await asyncio.to_thread(run_due_automated_syncs, db)
+        except Exception:
+            pass
+        finally:
+            db.close()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db = SessionLocal()
+    try:
+        ensure_primary_super_admin(db)
+    finally:
+        db.close()
+
+    sync_task = asyncio.create_task(_automated_drive_sync_loop())
+    try:
+        yield
+    finally:
+        sync_task.cancel()
+        try:
+            await sync_task
+        except asyncio.CancelledError:
+            pass
+
+
 app = FastAPI(
     title="CyberScope API",
     description="Security Telemetry Health & Visibility Analytics",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 PUBLIC_PATHS = {
@@ -35,7 +80,9 @@ PUBLIC_PATHS = {
     "/api/auth/register",
     "/api/auth/login",
     "/api/auth/forgot-password",
+    "/api/auth/verify-reset-otp",
     "/api/auth/reset-password",
+    "/api/auth/verify-email",
 }
 
 
@@ -105,6 +152,8 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(access_router)
+app.include_router(ingestion_router)
 
 
 @app.get("/")
