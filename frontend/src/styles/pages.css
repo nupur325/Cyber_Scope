@@ -1,0 +1,934 @@
+/* Shared styles for Figma-aligned CyberScope pages */
+.figma-page {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 100%;
+  max-width: 1180px;
+}
+
+.figma-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.figma-page-heading-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.figma-page-title {
+  margin: 0;
+  font-size: clamp(24px, 2.5vw, 32px);
+  font-weight: 700;
+  line-height: 1.2;
+  color: #14213d;
+}
+
+.figma-page-subtitle {
+  margin: 0;
+  font-size: 15px;
+  color: #5c719c;
+}
+
+.btn-navy-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 20px;
+  background-color: #172646;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(13, 26, 51, 0.14);
+  transition: background-color 0.15s ease;
+}
+
+.btn-navy-primary:hover {
+  background-color: #213560;
+}
+
+.btn-blue-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 24px;
+  background-color: #1e6dde;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.btn-blue-primary:hover {
+  background-color: #165cc4;
+}
+
+.btn-outline-soft {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 16px;
+  background-color: #ffffff;
+  color: #14213d;
+  border: 1px solid #d7e0ef;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-outline-soft:hover {
+  background-color: #f4f7fd;
+  border-color: #b7c8e5;
+}
+
+/* Search Input Bar */
+.figma-search-bar {
+  position: relative;
+  width: 100%;
+}
+
+.figma-search-icon {
+  position: absolute;
+  left: 15px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #7a8eaf;
+  pointer-events: none;
+}
+
+.figma-search-input {
+  width: 100%;
+  height: 48px;
+  padding: 0 16px 0 44px;
+  background-color: #ffffff;
+  border: 1.5px solid #d7e0ef;
+  border-radius: 8px;
+  color: #14213d;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.figma-search-input::placeholder {
+  color: #7a8eaf;
+}
+
+.figma-search-input:focus {
+  border-color: #1e6dde;
+}
+
+/* Empty State Card (Telemetry Sources Figma 114:3) */
+.sources-empty-card {
+  background-color: #ffffff;
+  border: 1px solid #d7e0ef;
+  border-radius: 8px;
+  padding: 52px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 14px;
+  min-height: 410px;
+}
+
+.sources-empty-title {
+  margin: 6px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: #14213d;
+}
+
+.sources-empty-desc {
+  margin: 0 0 8px;
+  font-size: 15px;
+  color: #5c719c;
+  max-width: 440px;
+}
+
+/* Shared Cards & Tables */
+.figma-card {
+  background-color: #ffffff;
+  border: 1px solid #dee5f6;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.figma-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid #dee5f6;
+  flex-wrap: wrap;
+}
+
+.figma-card-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.figma-card-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: #0d173b;
+}
+
+.figma-card-action-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  color: #075bff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 6px;
+}
+
+.figma-card-action-link:hover {
+  background-color: #eef4ff;
+}
+
+.figma-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.figma-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+}
+
+.figma-table th {
+  text-align: left;
+  padding: 12px 18px;
+  background-color: #f0f2f9;
+  color: #253a89;
+  font-size: 13.5px;
+  font-weight: 600;
+  border-bottom: 1px solid #dee5f6;
+}
+
+.figma-table td {
+  padding: 14px 18px;
+  font-size: 14px;
+  color: #0d173b;
+  border-bottom: 1px solid #eef2f9;
+  vertical-align: middle;
+}
+
+.figma-table tbody tr:nth-child(even) {
+  background-color: #fcfdff;
+}
+
+.figma-table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+/* Badges / Pills */
+.cs-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cs-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: currentColor;
+}
+
+.cs-pill-high,
+.cs-pill-critical {
+  background-color: #ffe1e8;
+  color: #db2143;
+}
+
+.cs-pill-medium {
+  background-color: #fff0d9;
+  color: #e96900;
+}
+
+.cs-pill-low,
+.cs-pill-resolved,
+.cs-pill-completed,
+.cs-pill-active {
+  background-color: #dcf9ec;
+  color: #008957;
+}
+
+.cs-pill-open,
+.cs-pill-info {
+  background-color: #e4efff;
+  color: #075bff;
+}
+
+.cs-pill-inactive {
+  background-color: #f1f5f9;
+  color: #475569;
+}
+
+/* Date Filter Pill */
+.date-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  background-color: #ffffff;
+  border: 1px solid #cfd8f2;
+  border-radius: 8px;
+  padding: 0 12px;
+  height: 42px;
+  gap: 8px;
+  color: #0d173b;
+}
+
+.date-select-control {
+  border: none;
+  background: transparent;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: #0d173b;
+  outline: none;
+  cursor: pointer;
+}
+
+/* Data Quality Analysis Grid (Figma 125:5) */
+.quality-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.quality-kpi-card {
+  background-color: #fcfcff;
+  border: 1px solid #dee5f6;
+  border-radius: 10px;
+  padding: 18px 16px;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.quality-kpi-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.quality-kpi-icon.blue {
+  background-color: #e5edff;
+  color: #166bf1;
+}
+
+.quality-kpi-icon.green {
+  background-color: #dcfce7;
+  color: #10b981;
+}
+
+.quality-kpi-icon.amber {
+  background-color: #ffedd5;
+  color: #f97316;
+}
+
+.quality-kpi-icon.purple {
+  background-color: #ede9fe;
+  color: #6d28d9;
+}
+
+.quality-kpi-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.quality-kpi-label {
+  font-size: 13.5px;
+  color: #4b5c80;
+  font-weight: 500;
+}
+
+.quality-kpi-value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #0d173b;
+}
+
+.quality-kpi-date {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #0d173b;
+  margin-top: 4px;
+}
+
+.quality-kpi-trend {
+  font-size: 12.5px;
+  color: #4b5c80;
+  margin-top: 2px;
+}
+
+.quality-kpi-trend strong {
+  color: #00a657;
+  font-weight: 600;
+}
+
+/* Charts Row */
+.quality-charts-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 440px) minmax(0, 1fr);
+  gap: 18px;
+}
+
+.quality-chart-card {
+  background-color: #fdfdff;
+  border: 1px solid #dee5f6;
+  border-radius: 10px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.quality-donut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+
+.quality-donut-wrap {
+  position: relative;
+  width: 176px;
+  height: 176px;
+  flex-shrink: 0;
+}
+
+.quality-donut-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+.quality-donut-pct {
+  font-size: 25px;
+  font-weight: 700;
+  color: #0d173b;
+}
+
+.quality-donut-sub {
+  font-size: 13px;
+  color: #4b5c80;
+  line-height: 1.2;
+}
+
+.quality-legend {
+  flex: 1;
+  min-width: 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.quality-legend-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+  color: #0d173b;
+}
+
+.quality-legend-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.quality-legend-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.quality-bar-chart-wrap {
+  width: 100%;
+  height: 210px;
+}
+
+/* Modal Form */
+.figma-modal-card {
+  width: 100%;
+  max-width: 520px;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  background-color: #ffffff;
+  border: 1px solid #dee5f6;
+  border-radius: 12px;
+  box-shadow: 0 20px 44px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.figma-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 15px 20px;
+  border-bottom: 1px solid #e2e8f4;
+  flex-shrink: 0;
+}
+
+.figma-modal-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  color: #14213d;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.figma-modal-form {
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.figma-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.figma-form-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: #14213d;
+}
+
+.figma-form-input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid #cfd8ea;
+  border-radius: 8px;
+  font-size: 14px;
+  color: #14213d;
+  background-color: #ffffff;
+  outline: none;
+}
+
+.figma-form-input:focus {
+  border-color: #1e6dde;
+}
+
+.figma-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+
+/* Row action button */
+.table-icon-btn {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #3b4f78;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.table-icon-btn:hover {
+  background-color: #eef3fc;
+}
+
+.figma-filter-input {
+  height: 38px;
+  padding: 0 12px 0 34px;
+  border: 1px solid #d7e0ef;
+  border-radius: 8px;
+  background-color: #ffffff;
+  color: #14213d;
+  font-size: 13.5px;
+  outline: none;
+}
+
+.figma-filter-input:focus {
+  border-color: #1e6dde;
+}
+
+.figma-filter-select {
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid #d7e0ef;
+  border-radius: 8px;
+  background-color: #ffffff;
+  color: #14213d;
+  font-size: 13.5px;
+  outline: none;
+  cursor: pointer;
+}
+
+.figma-filter-select:focus {
+  border-color: #1e6dde;
+}
+
+.figma-alert-error {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background-color: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 13.5px;
+}
+
+.action-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.action-menu-dropdown {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 4px;
+  min-width: 158px;
+  background-color: #ffffff;
+  border: 1px solid #dce3f1;
+  border-radius: 8px;
+  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.14);
+  padding: 6px;
+  z-index: 30;
+}
+
+.action-menu-dropdown .action-menu-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 8px 10px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: #14213d;
+  cursor: pointer;
+  text-align: left;
+}
+
+.action-menu-dropdown .action-menu-item:hover {
+  background-color: #f3f6fc;
+}
+
+/* Role Badges & Permissions (User Management & Settings) */
+.role-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.role-pill-super_admin {
+  background-color: #ede9fe;
+  color: #5b21b6;
+}
+
+.role-pill-admin {
+  background-color: #dbeafe;
+  color: #1d4ed8;
+}
+
+.role-pill-employee {
+  background-color: #f1f5f9;
+  color: #334155;
+}
+
+.perm-tags-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.perm-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  background-color: #eef4ff;
+  color: #164e9e;
+  border: 1px solid #d4e3fc;
+}
+
+.perm-tag-muted {
+  background-color: #f8fafc;
+  color: #64748b;
+  border-color: #e2e8f0;
+}
+
+.perm-checkbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.perm-checkbox-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid #d7e0ef;
+  border-radius: 8px;
+  background-color: #fafcff;
+  cursor: pointer;
+}
+
+.perm-checkbox-card input {
+  margin-top: 3px;
+  width: 16px;
+  height: 16px;
+  accent-color: #166bf1;
+  cursor: pointer;
+}
+
+.perm-checkbox-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #14213d;
+}
+
+.perm-checkbox-desc {
+  font-size: 12px;
+  color: #5c719c;
+  margin-top: 2px;
+}
+
+/* Email Setup Preview Banner */
+.email-preview-card {
+  background-color: #f8fbff;
+  border: 1.5px solid #bfd7ff;
+  border-radius: 10px;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.email-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.email-preview-box {
+  background-color: #ffffff;
+  border: 1px solid #dce6f7;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font-size: 13px;
+  color: #1e293b;
+  white-space: pre-wrap;
+  line-height: 1.5;
+}
+
+.email-preview-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* Settings Toggle Row */
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border: 1px solid #dee5f6;
+  border-radius: 10px;
+  background-color: #fafcff;
+}
+
+.settings-toggle-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #14213d;
+}
+
+.settings-toggle-desc {
+  font-size: 12.5px;
+  color: #5c719c;
+  margin-top: 3px;
+}
+
+.switch-btn {
+  position: relative;
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
+  border: none;
+  background-color: #cbd5e1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.18s ease;
+}
+
+.switch-btn.on {
+  background-color: #166bf1;
+}
+
+.switch-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.switch-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background-color: #ffffff;
+  transition: transform 0.18s ease;
+}
+
+.switch-btn.on .switch-knob {
+  transform: translateX(20px);
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 1120px) {
+  .quality-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .quality-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .quality-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .sources-empty-card {
+    padding: 36px 16px;
+    min-height: 340px;
+  }
+
+  .quality-donut-row {
+    justify-content: center;
+  }
+
+  .figma-modal-header,
+  .figma-modal-form {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+
+  .figma-modal-actions {
+    flex-direction: column-reverse;
+  }
+
+  .figma-modal-actions > button {
+    width: 100%;
+  }
+}
+
+/* Super Admin Layout */
+.super-admin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  align-items: start;
+}
+
+.hierarchy-nested-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hierarchy-emp-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+  font-size: 12.5px;
+}
+
+@media (max-width: 960px) {
+  .super-admin-grid {
+    grid-template-columns: 1fr;
+  }
+}
