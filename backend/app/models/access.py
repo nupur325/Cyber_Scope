@@ -1,0 +1,42 @@
+from datetime import datetime, timezone
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from app.database import Base
+
+
+class UserAccess(Base):
+    """Stores 3-tier role hierarchy (super_admin -> admin -> employee) and permissions."""
+
+    __tablename__ = "cs_user_access"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("cs_users.id"), unique=True, nullable=False, index=True)
+    role = Column(String(30), nullable=False, default="admin")
+    created_by_user_id = Column(Integer, ForeignKey("cs_users.id"), nullable=True, index=True)
+    permissions = Column(
+        Text,
+        nullable=False,
+        default='{"view_logs": true, "edit_logs": false, "admin_control": false}',
+    )
+    email_confirmed = Column(Boolean, nullable=False, default=True)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class SystemSetting(Base):
+    """Stores global CyberScope configuration flags controlled by Super Admin."""
+
+    __tablename__ = "cs_system_settings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    setting_key = Column(String(100), unique=True, nullable=False, index=True)
+    setting_value = Column(String(255), nullable=False)
+    updated_by_user_id = Column(Integer, ForeignKey("cs_users.id"), nullable=True)
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )

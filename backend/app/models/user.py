@@ -4,7 +4,7 @@ from app.database import Base
 
 
 class User(Base):
-    __tablename__ = "users"
+    __tablename__ = "cs_users"
 
     id = Column(Integer, primary_key=True, index=True)
     full_name = Column(String(100), nullable=False)
