@@ -1,39 +1,101 @@
-import { NavLink } from 'react-router-dom';
-import { LogOut, X } from 'lucide-react';
-import logoRingIcon from '../assets/figma/logo-ring.svg';
+import { useEffect, useState } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
+import {
+  Activity,
+  AlertTriangle,
+  ChevronRight,
+  CloudUpload,
+  Database,
+  FileText,
+  Home,
+  LogOut,
+  Settings,
+  Shield,
+  ShieldCheck,
+  Users,
+  X,
+} from 'lucide-react';
+import { getStoredUser, getUserRole, hasPermission } from '../utils/api';
 
-const NAV_SECTIONS = [
+const NAV_ITEMS = [
+  { to: '/dashboard', label: 'Home', icon: Home, matchPaths: ['/dashboard'] },
   {
-    label: 'Monitor',
-    items: [
-      { to: '/dashboard', label: 'Dashboard' },
-      { to: '/sources', label: 'Sources' },
-      { to: '/analysis', label: 'Anomalies' },
-      { to: '/visibility-gaps', label: 'Visibility gaps' },
-    ],
+    to: '/sources',
+    label: 'Telemetry Sources',
+    icon: Database,
+    requiredPerm: 'view_logs',
+    matchPaths: ['/sources'],
   },
   {
-    label: 'Data',
-    items: [
-      { to: '/telemetry', label: 'Imports' },
-      { to: '/google-drive-sync', label: 'Google Drive sync' },
-      { to: '/reports', label: 'Reports' },
-    ],
+    to: '/telemetry',
+    label: 'Data Ingestion',
+    icon: CloudUpload,
+    requiredPerm: 'view_logs',
+    matchPaths: ['/telemetry', '/imports', '/google-drive-sync'],
   },
   {
-    label: 'Admin',
-    items: [{ to: '/users', label: 'Users and roles' }],
+    to: '/analysis',
+    label: 'Quality Analysis',
+    icon: Activity,
+    requiredPerm: 'view_logs',
+    matchPaths: ['/analysis'],
+  },
+  {
+    to: '/anomalies',
+    label: 'Anomaly & Visibility',
+    icon: AlertTriangle,
+    requiredPerm: 'view_logs',
+    matchPaths: ['/anomalies', '/visibility-gaps'],
+  },
+  {
+    to: '/reports',
+    label: 'Reports',
+    icon: FileText,
+    requiredPerm: 'view_logs',
+    matchPaths: ['/reports'],
+  },
+  {
+    to: '/users',
+    label: 'User Management',
+    icon: Users,
+    requiredPerm: 'admin_control',
+    hasChevron: true,
+    matchPaths: ['/users'],
+  },
+  {
+    to: '/super-admin',
+    label: 'Super Admin',
+    icon: ShieldCheck,
+    superAdminOnly: true,
+    matchPaths: ['/super-admin'],
   },
 ];
 
 function Sidebar({ isOpen = false, onClose, onLogoutClick }) {
+  const location = useLocation();
+  const [user, setUser] = useState(() => getStoredUser());
+
+  useEffect(() => {
+    const syncUser = () => setUser(getStoredUser());
+    window.addEventListener('cyberscope-user-updated', syncUser);
+    return () => window.removeEventListener('cyberscope-user-updated', syncUser);
+  }, []);
+
+  const userRole = getUserRole(user);
+  const visibleItems = NAV_ITEMS.filter((item) => {
+    if (item.superAdminOnly && userRole !== 'super_admin') {
+      return false;
+    }
+    return !item.requiredPerm || hasPermission(item.requiredPerm, user);
+  });
+
   return (
     <aside className={isOpen ? 'sidebar sidebar-open' : 'sidebar'}>
       <div className="sidebar-top">
         <div className="sidebar-brand">
           <div className="sidebar-brand-left">
-            <div className="sidebar-brand-mark">
-              <img src={logoRingIcon} alt="" width={10} height={10} aria-hidden="true" />
+            <div className="sidebar-brand-mark" aria-hidden="true">
+              <Shield size={18} fill="#1f6feb" stroke="#60a5fa" strokeWidth={2} />
             </div>
             <h2 className="sidebar-brand-title">CyberScope</h2>
           </div>
@@ -49,25 +111,44 @@ function Sidebar({ isOpen = false, onClose, onLogoutClick }) {
         </div>
 
         <nav className="sidebar-nav" aria-label="Main navigation">
-          {NAV_SECTIONS.map((section) => (
-            <div key={section.label} className="sidebar-section">
-              <p className="sidebar-section-label">{section.label}</p>
-              {section.items.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  onClick={onClose}
-                  className={({ isActive }) => (isActive ? 'nav-link active' : 'nav-link')}
-                >
+          {visibleItems.map((item) => {
+            const Icon = item.icon;
+            const isItemActive = item.matchPaths.includes(location.pathname);
+
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                onClick={onClose}
+                className={isItemActive ? 'nav-link active' : 'nav-link'}
+              >
+                <span className="nav-link-content">
+                  <Icon size={18} className="nav-link-icon" aria-hidden="true" />
                   <span>{item.label}</span>
-                </NavLink>
-              ))}
-            </div>
-          ))}
+                </span>
+                {item.hasChevron && (
+                  <ChevronRight size={15} className="nav-link-chevron" aria-hidden="true" />
+                )}
+              </NavLink>
+            );
+          })}
         </nav>
       </div>
 
       <div className="sidebar-footer">
+        <NavLink
+          to="/profile"
+          onClick={onClose}
+          className={({ isActive }) =>
+            isActive ? 'nav-link nav-link-settings active' : 'nav-link nav-link-settings'
+          }
+        >
+          <span className="nav-link-content">
+            <Settings size={18} className="nav-link-icon" aria-hidden="true" />
+            <span>Settings</span>
+          </span>
+        </NavLink>
+
         <button
           type="button"
           className="sidebar-logout-btn"

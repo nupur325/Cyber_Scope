@@ -6,17 +6,18 @@ import Header from './Header';
 import { clearAuthSession } from '../utils/api';
 
 const ROUTE_META = {
-  '/dashboard': { section: 'Monitor', title: 'Dashboard' },
-  '/sources': { section: 'Monitor', title: 'Sources' },
-  '/analysis': { section: 'Monitor', title: 'Anomalies' },
-  '/anomalies': { section: 'Monitor', title: 'Anomalies' },
-  '/visibility-gaps': { section: 'Monitor', title: 'Visibility gaps' },
-  '/telemetry': { section: 'Data', title: 'Imports' },
-  '/imports': { section: 'Data', title: 'Imports' },
-  '/google-drive-sync': { section: 'Data', title: 'Google Drive sync' },
+  '/dashboard': { section: 'Monitor', title: 'Home' },
+  '/sources': { section: 'Monitor', title: 'Telemetry Sources' },
+  '/telemetry': { section: 'Data', title: 'Data Ingestion' },
+  '/imports': { section: 'Data', title: 'Data Ingestion' },
+  '/google-drive-sync': { section: 'Data', title: 'Data Ingestion' },
+  '/analysis': { section: 'Analyze', title: 'Quality Analysis' },
+  '/anomalies': { section: 'Analyze', title: 'Anomaly & Visibility' },
+  '/visibility-gaps': { section: 'Analyze', title: 'Anomaly & Visibility' },
   '/reports': { section: 'Data', title: 'Reports' },
-  '/users': { section: 'Admin', title: 'Users and roles' },
-  '/profile': { section: 'Account', title: 'Profile' },
+  '/users': { section: 'Admin', title: 'User Management' },
+  '/super-admin': { section: 'Admin', title: 'Super Admin Console' },
+  '/profile': { section: 'Account', title: 'Settings' },
 };
 
 function Layout() {

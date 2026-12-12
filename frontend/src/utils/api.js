@@ -52,9 +52,31 @@ export function getUtf8ByteLength(text) {
   return new TextEncoder().encode(text || '').length;
 }
 
+export function getUserRole(user = getStoredUser()) {
+  return user?.role || 'admin';
+}
+
+export function formatRoleLabel(role) {
+  if (role === 'super_admin') return 'Super Admin';
+  if (role === 'admin') return 'Admin';
+  if (role === 'employee') return 'Employee';
+  return 'User';
+}
+
+export function hasPermission(permKey, user = getStoredUser()) {
+  if (!user) return false;
+  const role = getUserRole(user);
+  if (role === 'super_admin' || role === 'admin') {
+    return true;
+  }
+  return Boolean(user?.permissions?.[permKey]);
+}
+
 export async function apiRequest(path, { method = 'GET', body, auth = false } = {}) {
+  const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   const headers = {};
-  if (body !== undefined) {
+
+  if (body !== undefined && !isFormData) {
     headers['Content-Type'] = 'application/json';
   }
 
@@ -65,12 +87,17 @@ export async function apiRequest(path, { method = 'GET', body, auth = false } = 
     }
   }
 
+  let requestBody;
+  if (body !== undefined) {
+    requestBody = isFormData ? body : JSON.stringify(body);
+  }
+
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       headers,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      body: requestBody,
     });
   } catch {
     const networkError = new Error(
