@@ -31,7 +31,7 @@ function ResetPassword() {
     setSuccess('');
 
     if (!token) {
-      setError('Reset token is missing. Please request a reset link from Forgot Password.');
+      setError('Reset token is missing. Please request and verify an OTP from Forgot Password.');
       return;
     }
 

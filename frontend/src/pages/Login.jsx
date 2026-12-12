@@ -47,7 +47,7 @@ function Login() {
       }
 
       saveAuthSession(data.access_token, data.user, rememberMe);
-      navigate('/dashboard');
+      navigate(data.user?.role === 'super_admin' ? '/super-admin' : '/dashboard');
     } catch (err) {
       setError(err.message || 'Invalid email or password.');
     } finally {
@@ -123,13 +123,6 @@ function Login() {
           {loading ? 'Signing in...' : 'Sign In'}
         </button>
       </form>
-
-      <p className="auth-footer">
-        Don&apos;t have an account?{' '}
-        <Link to="/register" className="auth-link">
-          Register
-        </Link>
-      </p>
     </AuthSplitLayout>
   );
 }
