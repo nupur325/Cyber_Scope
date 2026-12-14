@@ -2,11 +2,28 @@ const rawBaseUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 export const API_BASE_URL = rawBaseUrl.replace(/\/+$/, '');
 
 const TOKEN_KEY = 'token';
+const REFRESH_TOKEN_KEY = 'refresh_token';
 const USER_KEY = 'user';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+let activeRefreshPromise = null;
+
+function getSessionStorage() {
+  if (localStorage.getItem(TOKEN_KEY) || localStorage.getItem(REFRESH_TOKEN_KEY)) {
+    return localStorage;
+  }
+  return sessionStorage;
+}
 
 export function getAuthToken() {
   return localStorage.getItem(TOKEN_KEY) || sessionStorage.getItem(TOKEN_KEY) || '';
+}
+
+export function getRefreshToken() {
+  return (
+    localStorage.getItem(REFRESH_TOKEN_KEY) ||
+    sessionStorage.getItem(REFRESH_TOKEN_KEY) ||
+    ''
+  );
 }
 
 export function getStoredUser() {
@@ -22,24 +39,43 @@ export function getStoredUser() {
   }
 }
 
-export function saveAuthSession(token, user, rememberMe = true) {
+export function saveAuthSession(token, user, rememberMe = true, refreshToken = '') {
   clearAuthSession();
   const storage = rememberMe ? localStorage : sessionStorage;
   storage.setItem(TOKEN_KEY, token);
+  if (refreshToken) {
+    storage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+  }
   storage.setItem(USER_KEY, JSON.stringify(user));
   window.dispatchEvent(new Event('cyberscope-user-updated'));
 }
 
 export function updateStoredUser(user) {
-  const storage = localStorage.getItem(TOKEN_KEY) ? localStorage : sessionStorage;
+  const storage = getSessionStorage();
   storage.setItem(USER_KEY, JSON.stringify(user));
+  window.dispatchEvent(new Event('cyberscope-user-updated'));
+}
+
+export function updateAuthTokens(accessToken, refreshToken, user) {
+  const storage = getSessionStorage();
+  if (accessToken) {
+    storage.setItem(TOKEN_KEY, accessToken);
+  }
+  if (refreshToken) {
+    storage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+  }
+  if (user) {
+    storage.setItem(USER_KEY, JSON.stringify(user));
+  }
   window.dispatchEvent(new Event('cyberscope-user-updated'));
 }
 
 export function clearAuthSession() {
   localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(REFRESH_TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
   sessionStorage.removeItem(TOKEN_KEY);
+  sessionStorage.removeItem(REFRESH_TOKEN_KEY);
   sessionStorage.removeItem(USER_KEY);
   window.dispatchEvent(new Event('cyberscope-user-updated'));
 }
@@ -72,7 +108,7 @@ export function hasPermission(permKey, user = getStoredUser()) {
   return Boolean(user?.permissions?.[permKey]);
 }
 
-export async function apiRequest(path, { method = 'GET', body, auth = false } = {}) {
+async function performFetch(path, { method = 'GET', body, accessToken = '' } = {}) {
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   const headers = {};
 
@@ -80,11 +116,8 @@ export async function apiRequest(path, { method = 'GET', body, auth = false } = 
     headers['Content-Type'] = 'application/json';
   }
 
-  if (auth) {
-    const token = getAuthToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`;
   }
 
   let requestBody;
@@ -130,4 +163,130 @@ export async function apiRequest(path, { method = 'GET', body, auth = false } = 
   }
 
   return data ?? {};
+}
+
+export async function refreshAccessToken() {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise;
+  }
+
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) {
+    const missingErr = new Error('Session expired. Please sign in again.');
+    missingErr.status = 401;
+    throw missingErr;
+  }
+
+  activeRefreshPromise = (async () => {
+    try {
+      const data = await performFetch('/api/auth/refresh', {
+        method: 'POST',
+        body: { refresh_token: refreshToken },
+      });
+      if (!data?.access_token) {
+        const invalidErr = new Error('Refresh failed: no access token returned.');
+        invalidErr.status = 401;
+        throw invalidErr;
+      }
+      updateAuthTokens(data.access_token, data.refresh_token, data.user);
+      return data.access_token;
+    } catch (err) {
+      if (err.status === 401 || err.status === 403) {
+        clearAuthSession();
+      }
+      throw err;
+    } finally {
+      activeRefreshPromise = null;
+    }
+  })();
+
+  return activeRefreshPromise;
+}
+
+export async function apiRequest(
+  path,
+  { method = 'GET', body, auth = false, skipRefresh = false } = {},
+) {
+  let accessToken = auth ? getAuthToken() : '';
+  const canRefresh = auth && !skipRefresh && path !== '/api/auth/refresh';
+
+  if (canRefresh && !accessToken && getRefreshToken()) {
+    accessToken = await refreshAccessToken();
+  }
+
+  try {
+    return await performFetch(path, { method, body, accessToken });
+  } catch (err) {
+    if (err.status === 401 && canRefresh && getRefreshToken()) {
+      const renewedToken = await refreshAccessToken();
+      return performFetch(path, { method, body, accessToken: renewedToken });
+    }
+    throw err;
+  }
+}
+
+export async function apiRequestBlob(
+  path,
+  { method = 'GET', body, auth = true, skipRefresh = false } = {},
+) {
+  const sendBinaryFetch = async (token) => {
+    const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
+    const headers = {};
+    if (body !== undefined && !isFormData) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    let response;
+    try {
+      response = await fetch(`${API_BASE_URL}${path}`, {
+        method,
+        headers,
+        body: body !== undefined ? (isFormData ? body : JSON.stringify(body)) : undefined,
+      });
+    } catch {
+      const networkError = new Error(
+        'Unable to connect to the server. Make sure the backend is running.',
+      );
+      networkError.isNetworkError = true;
+      throw networkError;
+    }
+
+    if (!response.ok) {
+      let message = `Server returned an unexpected error (${response.status}).`;
+      try {
+        const parsed = await response.json();
+        message = parsed?.detail || parsed?.message || message;
+      } catch {
+        // Keep HTTP fallback message
+      }
+      const apiError = new Error(message);
+      apiError.status = response.status;
+      throw apiError;
+    }
+
+    return {
+      blob: await response.blob(),
+      reportId: response.headers.get('X-Report-Id') || '',
+      contentDisposition: response.headers.get('Content-Disposition') || '',
+    };
+  };
+
+  let accessToken = auth ? getAuthToken() : '';
+  const canRefresh = auth && !skipRefresh;
+  if (canRefresh && !accessToken && getRefreshToken()) {
+    accessToken = await refreshAccessToken();
+  }
+
+  try {
+    return await sendBinaryFetch(accessToken);
+  } catch (err) {
+    if (err.status === 401 && canRefresh && getRefreshToken()) {
+      const renewedToken = await refreshAccessToken();
+      return sendBinaryFetch(renewedToken);
+    }
+    throw err;
+  }
 }
