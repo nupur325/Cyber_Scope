@@ -40,3 +40,27 @@ class SystemSetting(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+class RefreshToken(Base):
+    """Stores hashed refresh tokens for rotation, logout, and revocation."""
+
+    __tablename__ = "cs_refresh_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("cs_users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_jti = Column(String(64), unique=True, nullable=False, index=True)
+    token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    remember_me = Column(Boolean, nullable=False, default=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
