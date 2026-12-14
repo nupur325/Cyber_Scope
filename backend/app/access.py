@@ -10,6 +10,7 @@ from app.auth import (
     EMAIL_REGEX,
     create_email_verify_token,
     hash_password,
+    revoke_user_refresh_tokens,
     validate_password_rules,
 )
 from app.database import get_db
@@ -17,6 +18,7 @@ from app.emailer import (
     get_frontend_base_url,
     mask_smtp_config_summary,
     send_account_setup_email,
+    send_smtp_test_email,
 )
 from app.models.access import UserAccess
 from app.models.external_source import ExternalDriveSource
@@ -59,6 +61,10 @@ class UpdateManagedUserRequest(BaseModel):
 
 class UpdateSettingsRequest(BaseModel):
     require_admin_email_confirmation: bool
+
+
+class ResendConfirmationRequest(BaseModel):
+    require_reconfirm: bool = False
 
 
 def get_actor_user_id(request: Request) -> int:
@@ -161,8 +167,8 @@ def create_managed_user(
         )
 
     require_admin_confirm = get_setting_bool(SETTING_REQUIRE_ADMIN_CONFIRMATION, db, default=True)
-    # Super Admin adding Admin respects the Settings toggle; Employee credentials work immediately on login
-    needs_confirmation = target_role == "admin" and require_admin_confirm
+    # Employees always start Pending until they click Accept & Complete Setup; Admins follow Super Admin setting
+    needs_confirmation = True if target_role == "employee" else require_admin_confirm
 
     if target_role == "admin":
         perms_dict = dict(FULL_PERMISSIONS)
@@ -216,7 +222,7 @@ def create_managed_user(
     serialized["created_by_name"] = actor.full_name
 
     msg = (
-        f"Admin '{new_user.full_name}' registered. Email confirmation is required before login."
+        f"Setup request sent to '{new_user.full_name}' ({new_user.email}). Account stays Pending until they click Accept."
         if needs_confirmation
         else f"{target_role.capitalize()} '{new_user.full_name}' registered and ready to log in."
     )
@@ -260,6 +266,8 @@ def update_managed_user(
         if target_user.id == actor_id and not payload.is_active:
             raise HTTPException(status_code=400, detail="You cannot disable your own account.")
         target_access.is_active = bool(payload.is_active)
+        if not target_access.is_active:
+            revoke_user_refresh_tokens(target_user.id, db)
 
     if payload.permissions is not None and target_access.role == "employee":
         perms_dict = normalize_permissions(payload.permissions.model_dump(), "employee")
@@ -301,6 +309,7 @@ def delete_managed_user(
             )
 
     # Remove access record cleanly; keep FK-safe fallback if user has created logs
+    revoke_user_refresh_tokens(target_user.id, db)
     try:
         db.delete(target_access)
         db.delete(target_user)
@@ -369,6 +378,7 @@ def update_access_settings(
 def resend_confirmation_setup_email(
     target_user_id: int,
     request: Request,
+    payload: ResendConfirmationRequest | None = None,
     db: Session = Depends(get_db),
 ):
     """Regenerate and send setup/confirmation email for an Admin or Employee."""
@@ -389,6 +399,12 @@ def resend_confirmation_setup_email(
         if target_access.role != "employee" or target_access.created_by_user_id != workspace_owner_id:
             raise HTTPException(status_code=403, detail="You can only manage employees in your workspace.")
 
+    if payload and payload.require_reconfirm and target_access.role != "super_admin":
+        target_access.email_confirmed = False
+        revoke_user_refresh_tokens(target_user.id, db)
+        db.commit()
+        db.refresh(target_access)
+
     verify_token = create_email_verify_token(target_user)
     setup_link = f"{get_frontend_base_url()}/verify-email?token={verify_token}"
     perms_dict = normalize_permissions(target_access.permissions, target_access.role)
@@ -402,8 +418,14 @@ def resend_confirmation_setup_email(
         permissions_summary=format_permissions_label(perms_dict),
     )
 
+    serialized = serialize_user_with_access(target_user, db)
     return {
-        "message": f"Confirmation setup message prepared for {target_user.email}.",
+        "message": (
+            f"Setup acceptance request sent to {target_user.email} (Pending confirmation)."
+            if not target_access.email_confirmed
+            else f"Confirmation setup message prepared for {target_user.email}."
+        ),
+        "user": serialized,
         "email_status": email_status,
     }
 
@@ -472,4 +494,19 @@ def get_super_admin_overview(request: Request, db: Session = Depends(get_db)):
         "smtp": mask_smtp_config_summary(),
         "admins_tree": admins_tree,
         "direct_employees": direct_employees,
+    }
+
+
+@router.post("/test-email")
+def test_smtp_email_delivery(request: Request, db: Session = Depends(get_db)):
+    """Send a test email to the signed-in user to verify SMTP settings."""
+    actor_id = get_actor_user_id(request)
+    user = db.query(User).filter(User.id == actor_id).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Not authenticated.")
+
+    res = send_smtp_test_email(user.email, user.full_name)
+    return {
+        "sent": res["sent"],
+        "message": res["detail"],
     }
