@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 
 import Layout from './components/Layout';
@@ -19,29 +19,54 @@ import {
   apiRequest,
   clearAuthSession,
   getAuthToken,
+  getRefreshToken,
   getUserRole,
   hasPermission,
   updateStoredUser,
 } from './utils/api';
 
-function HomeRedirect() {
-  const token = getAuthToken();
-  if (!token) {
-    return <Navigate to="/login" replace />;
-  }
-  return <Navigate to={getUserRole() === 'super_admin' ? '/super-admin' : '/dashboard'} replace />;
+function getLandingRoute(role = getUserRole()) {
+  return role === 'super_admin' ? '/org-admins' : '/dashboard';
 }
 
-function ProtectedRoute({ children }) {
-  const token = getAuthToken();
+function HomeRedirect() {
+  const hasSession = Boolean(getAuthToken() || getRefreshToken());
+  if (!hasSession) {
+    return <Navigate to="/login" replace />;
+  }
+  return <Navigate to={getLandingRoute()} replace />;
+}
+
+function SessionLoadingScreen() {
+  return (
+    <div
+      style={{
+        minHeight: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'var(--bg-page)',
+        color: 'var(--text-secondary)',
+        fontSize: '15px',
+      }}
+    >
+      Verifying session...
+    </div>
+  );
+}
+
+function useVerifiedSession() {
+  const token = getAuthToken() || getRefreshToken();
+  const verifiedByEffectRef = useRef('');
   const [verification, setVerification] = useState({
     verifiedToken: null,
+    verifiedRole: null,
     failedToken: null,
     errorMessage: '',
   });
 
   useEffect(() => {
-    if (!token) {
+    if (!token || verifiedByEffectRef.current === token) {
       return undefined;
     }
 
@@ -53,8 +78,11 @@ function ProtectedRoute({ children }) {
         if (data?.user) {
           updateStoredUser(data.user);
         }
+        const latestToken = getAuthToken() || getRefreshToken() || token;
+        verifiedByEffectRef.current = latestToken;
         setVerification({
-          verifiedToken: token,
+          verifiedToken: latestToken,
+          verifiedRole: data?.user?.role || getUserRole(),
           failedToken: null,
           errorMessage: '',
         });
@@ -66,6 +94,7 @@ function ProtectedRoute({ children }) {
         }
         setVerification({
           verifiedToken: null,
+          verifiedRole: null,
           failedToken: token,
           errorMessage: err.message || 'Session expired. Please sign in again.',
         });
@@ -76,17 +105,13 @@ function ProtectedRoute({ children }) {
     };
   }, [token]);
 
-  if (!token) {
-    return (
-      <Navigate
-        to="/login"
-        replace
-        state={verification.errorMessage ? { errorMessage: verification.errorMessage } : undefined}
-      />
-    );
-  }
+  return { token, verification };
+}
 
-  if (verification.failedToken === token) {
+function ProtectedRoute({ children }) {
+  const { token, verification } = useVerifiedSession();
+
+  if (!token || verification.failedToken === token) {
     return (
       <Navigate
         to="/login"
@@ -97,24 +122,25 @@ function ProtectedRoute({ children }) {
   }
 
   if (verification.verifiedToken !== token) {
-    return (
-      <div
-        style={{
-          minHeight: '100vh',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: 'var(--bg-page)',
-          color: 'var(--text-secondary)',
-          fontSize: '15px',
-        }}
-      >
-        Verifying session...
-      </div>
-    );
+    return <SessionLoadingScreen />;
   }
 
   return children;
+}
+
+function GuestOnlyRoute({ children }) {
+  const { token, verification } = useVerifiedSession();
+
+  // Allow guest auth pages when logged out, expired/cleared, or when backend check cannot complete
+  if (!token || verification.failedToken === token) {
+    return children;
+  }
+
+  if (verification.verifiedToken !== token) {
+    return <SessionLoadingScreen />;
+  }
+
+  return <Navigate to={getLandingRoute(verification.verifiedRole)} replace />;
 }
 
 function PermissionRoute({ requiredPerm, children }) {
@@ -156,10 +182,31 @@ function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<HomeRedirect />} />
-        <Route path="/login" element={<Login />} />
+        <Route
+          path="/login"
+          element={(
+            <GuestOnlyRoute>
+              <Login />
+            </GuestOnlyRoute>
+          )}
+        />
         <Route path="/register" element={<Navigate to="/login" replace />} />
-        <Route path="/forgot-password" element={<ForgotPassword />} />
-        <Route path="/reset-password" element={<ResetPassword />} />
+        <Route
+          path="/forgot-password"
+          element={(
+            <GuestOnlyRoute>
+              <ForgotPassword />
+            </GuestOnlyRoute>
+          )}
+        />
+        <Route
+          path="/reset-password"
+          element={(
+            <GuestOnlyRoute>
+              <ResetPassword />
+            </GuestOnlyRoute>
+          )}
+        />
         <Route path="/verify-email" element={<VerifyEmail />} />
 
         <Route
@@ -243,13 +290,14 @@ function App() {
             }
           />
           <Route
-            path="/super-admin"
+            path="/org-admins"
             element={
               <SuperAdminRoute>
                 <SuperAdmin />
               </SuperAdminRoute>
             }
           />
+          <Route path="/super-admin" element={<Navigate to="/org-admins" replace />} />
           <Route path="/profile" element={<Profile />} />
         </Route>
 

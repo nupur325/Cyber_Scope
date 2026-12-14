@@ -156,13 +156,13 @@ function Header({ section = 'Monitor', title = 'Home', isMenuOpen = false, onMen
 
             {getUserRole(user) === 'super_admin' && (
               <Link
-                to="/super-admin"
+                to="/org-admins"
                 className="profile-dropdown-action"
                 onClick={() => setProfileOpen(false)}
               >
                 <ShieldCheck size={16} aria-hidden="true" />
                 <div className="profile-dropdown-action-text">
-                  <span className="profile-dropdown-action-title">Super Admin Console</span>
+                  <span className="profile-dropdown-action-title">Org &amp; Admins</span>
                   <span className="profile-dropdown-action-sub">Provision Admins &amp; global rules</span>
                 </div>
               </Link>

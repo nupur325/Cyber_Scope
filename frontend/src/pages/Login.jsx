@@ -46,8 +46,8 @@ function Login() {
         return;
       }
 
-      saveAuthSession(data.access_token, data.user, rememberMe);
-      navigate(data.user?.role === 'super_admin' ? '/super-admin' : '/dashboard');
+      saveAuthSession(data.access_token, data.user, rememberMe, data.refresh_token);
+      navigate(data.user?.role === 'super_admin' ? '/org-admins' : '/dashboard', { replace: true });
     } catch (err) {
       setError(err.message || 'Invalid email or password.');
     } finally {

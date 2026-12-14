@@ -63,11 +63,11 @@ const NAV_ITEMS = [
     matchPaths: ['/users'],
   },
   {
-    to: '/super-admin',
-    label: 'Super Admin',
+    to: '/org-admins',
+    label: 'Org & Admins',
     icon: ShieldCheck,
     superAdminOnly: true,
-    matchPaths: ['/super-admin'],
+    matchPaths: ['/org-admins', '/super-admin'],
   },
 ];
 

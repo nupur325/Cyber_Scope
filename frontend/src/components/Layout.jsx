@@ -3,7 +3,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle } from 'lucide-react';
 import Sidebar from './Sidebar';
 import Header from './Header';
-import { clearAuthSession } from '../utils/api';
+import { apiRequest, clearAuthSession, getRefreshToken } from '../utils/api';
 
 const ROUTE_META = {
   '/dashboard': { section: 'Monitor', title: 'Home' },
@@ -16,7 +16,8 @@ const ROUTE_META = {
   '/visibility-gaps': { section: 'Analyze', title: 'Anomaly & Visibility' },
   '/reports': { section: 'Data', title: 'Reports' },
   '/users': { section: 'Admin', title: 'User Management' },
-  '/super-admin': { section: 'Admin', title: 'Super Admin Console' },
+  '/org-admins': { section: 'Admin', title: 'Org & Admins' },
+  '/super-admin': { section: 'Admin', title: 'Org & Admins' },
   '/profile': { section: 'Account', title: 'Settings' },
 };
 
@@ -46,9 +47,18 @@ function Layout() {
   }, [sidebarOpen, logoutModalOpen]);
 
   const handleConfirmLogout = () => {
+    const refreshToken = getRefreshToken();
     setLogoutModalOpen(false);
     clearAuthSession();
+    if (refreshToken) {
+      apiRequest('/api/auth/logout', {
+        method: 'POST',
+        body: { refresh_token: refreshToken },
+        skipRefresh: true,
+      }).catch(() => {});
+    }
     navigate('/login', {
+      replace: true,
       state: { successMessage: 'You have been logged out successfully.' },
     });
   };
