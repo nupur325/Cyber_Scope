@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ChevronDown } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ExternalLink } from 'lucide-react';
+import ExportReportModal from '../components/ExportReportModal';
 import SeverityIndicator from '../components/SeverityIndicator';
 import TelemetryVolumeChart from '../components/TelemetryVolumeChart';
 import {
@@ -12,6 +13,9 @@ import {
   TIME_RANGE_OPTIONS,
   VISIBILITY_GAPS,
 } from '../data/dashboardData';
+import { apiRequest } from '../utils/api';
+import { buildDashboardSnapshot } from '../utils/dashboardSnapshot';
+import { openBlobInNewTab } from '../utils/reportGenerator';
 import '../styles/dashboard.css';
 
 function Dashboard() {
@@ -20,7 +24,30 @@ function Dashboard() {
   const [timeRange, setTimeRange] = useState('7d');
   const [rangeMenuOpen, setRangeMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportBanner, setExportBanner] = useState(null);
+  const [dbUploads, setDbUploads] = useState([]);
+  const [externalSources, setExternalSources] = useState([]);
   const rangeMenuRef = useRef(null);
+
+  useEffect(() => {
+    let ignore = false;
+    Promise.allSettled([
+      apiRequest('/api/ingestion/history', { auth: true }),
+      apiRequest('/api/ingestion/external-sources', { auth: true }),
+    ]).then(([uploadsRes, sourcesRes]) => {
+      if (ignore) return;
+      if (uploadsRes.status === 'fulfilled' && Array.isArray(uploadsRes.value?.uploads)) {
+        setDbUploads(uploadsRes.value.uploads);
+      }
+      if (sourcesRes.status === 'fulfilled' && Array.isArray(sourcesRes.value?.sources)) {
+        setExternalSources(sourcesRes.value.sources);
+      }
+    });
+    return () => {
+      ignore = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!rangeMenuOpen) {
@@ -74,29 +101,40 @@ function Dashboard() {
     );
   }, [normalizedQuery]);
 
-  const handleExportReport = () => {
-    const payload = {
-      generatedAt: new Date().toISOString(),
-      timeRange: activeRangeOption.label,
-      metrics: rangeData.metrics,
-      sourcesByCategory: SOURCES_BY_CATEGORY,
-      openAnomalies: OPEN_ANOMALIES,
-      visibilityGaps: filteredGaps,
-      recentFindings: filteredFindings,
-      latestImports: LATEST_IMPORTS,
-    };
+  const displayedImports = useMemo(() => {
+    if (dbUploads.length > 0) {
+      return dbUploads.slice(0, 5).map((item) => ({
+        file: item.file_name,
+        records: Number(item.total_records || 0).toLocaleString(),
+        rejected: Number(item.records_rejected || 0).toLocaleString(),
+        hasHighRejection:
+          Number(item.total_records || 0) > 0 &&
+          Number(item.records_rejected || 0) / Number(item.total_records || 1) > 0.03,
+      }));
+    }
+    return LATEST_IMPORTS;
+  }, [dbUploads]);
 
-    const blob = new Blob([JSON.stringify(payload, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `cyberscope-telemetry-health-${timeRange}.json`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+  const dashboardSnapshot = useMemo(
+    () =>
+      buildDashboardSnapshot({
+        activeRange: timeRange,
+        searchQuery,
+        rangeOptions: TIME_RANGE_OPTIONS,
+        dataByRange: DASHBOARD_DATA_BY_RANGE,
+        sourcesByCategory: SOURCES_BY_CATEGORY,
+        openAnomalies: OPEN_ANOMALIES,
+        visibilityGaps: filteredGaps,
+        recentFindings: filteredFindings,
+        latestImports: displayedImports,
+        dbUploads,
+        externalSources,
+      }),
+    [timeRange, searchQuery, filteredGaps, filteredFindings, displayedImports, dbUploads, externalSources],
+  );
+
+  const handleExportComplete = (result) => {
+    setExportBanner(result);
   };
 
   const totalSources = SOURCES_BY_CATEGORY.total;
@@ -153,7 +191,11 @@ function Dashboard() {
             )}
           </div>
 
-          <button type="button" className="btn-secondary" onClick={handleExportReport}>
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => setExportModalOpen(true)}
+          >
             Export report
           </button>
 
@@ -166,6 +208,61 @@ function Dashboard() {
           </button>
         </div>
       </div>
+
+      {exportBanner && (
+        <div
+          className="auth-alert auth-alert-success"
+          role="status"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
+            marginBottom: '14px',
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+            <CheckCircle2 size={16} aria-hidden="true" />
+            <span>
+              <strong>{exportBanner.format}</strong> report saved as{' '}
+              <strong>{exportBanner.savedName}</strong>
+              {exportBanner.archivedInDb ? ' and archived in Reports History.' : '.'}
+            </span>
+          </span>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            {exportBanner.previewBlob && (
+              <button
+                type="button"
+                className="btn-outline-soft"
+                style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                onClick={() => openBlobInNewTab(exportBanner.previewBlob)}
+              >
+                <ExternalLink size={13} aria-hidden="true" />
+                <span>Open Dashboard Report</span>
+              </button>
+            )}
+            {exportBanner.archivedInDb && (
+              <button
+                type="button"
+                className="btn-outline-soft"
+                style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                onClick={() => navigate('/reports')}
+              >
+                Open Reports
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-outline-soft"
+              style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+              onClick={() => setExportBanner(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Top KPI Summary Strip */}
       <section className="metrics-strip" aria-label="Telemetry health metrics">
@@ -444,7 +541,7 @@ function Dashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {LATEST_IMPORTS.map((row) => (
+                  {displayedImports.map((row) => (
                     <tr key={row.file}>
                       <td className="mono-cell">{row.file}</td>
                       <td className="col-num">{row.records}</td>
@@ -459,6 +556,14 @@ function Dashboard() {
           </section>
         </div>
       </div>
+
+      {exportModalOpen && (
+        <ExportReportModal
+          onClose={() => setExportModalOpen(false)}
+          dashboardSnapshot={dashboardSnapshot}
+          onExportComplete={handleExportComplete}
+        />
+      )}
     </div>
   );
 }

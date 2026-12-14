@@ -1,0 +1,842 @@
+from datetime import datetime, timedelta, timezone
+import io
+import ipaddress
+import json
+import logging
+import os
+import re
+import socket
+from typing import Optional
+import urllib.error
+from urllib.parse import parse_qs, urlparse
+import urllib.request
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+import pandas as pd
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from app.database import get_db
+from app.models.access import UserAccess
+from app.models.external_source import ExternalDriveSource
+from app.models.ingestion import IngestionUpload
+from app.rbac import get_or_create_user_access, get_workspace_owner_id, require_permission
+from app.models.user import User
+
+logger = logging.getLogger(__name__)
+
+MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024  # 100 MB
+MAX_EXTERNAL_FETCH_BYTES = 20 * 1024 * 1024  # 20 MB for remote fetch
+ALLOWED_EXTENSIONS = {".csv", ".json"}
+TIMESTAMP_HINTS = ("timestamp", "time", "date", "created_at", "ts")
+VALID_PROVIDERS = {"google_drive", "google_sheets", "external_url"}
+
+DRIVE_FOLDER_PRESETS = {
+    "Security Logs / Firewalls": {
+        "file_name": "firewall_logs_sync.json",
+        "content": json.dumps(
+            [
+                {"timestamp": "2026-12-10T08:00:00Z", "source": "fw-dc1-edge01", "action": "allow", "user": "svc-net"},
+                {"timestamp": "2026-12-10T08:05:00Z", "source": "fw-dc1-edge01", "action": "deny", "user": "guest-01"},
+                {"timestamp": "2026-12-10T08:10:00Z", "source": "fw-dc1-edge02", "action": "allow", "user": ""},
+                {"timestamp": "invalid-date", "source": "fw-dc1-edge02", "action": "deny", "user": "admin"},
+                {"timestamp": "2026-12-10T08:20:00Z", "source": "fw-dc2-edge01", "action": "allow", "user": "analyst01"},
+            ]
+        ).encode("utf-8"),
+    },
+    "Auth & SSO Exports": {
+        "file_name": "auth_sso_daily.csv",
+        "content": (
+            "timestamp,source,user,event_type,status\n"
+            "2026-12-10T09:00:00Z,auth-sso01,alice,login,success\n"
+            "2026-12-10T09:04:00Z,auth-sso01,,login,failed\n"
+            "2026-12-10T09:09:00Z,vpn-gw01,bob,mfa_check,success\n"
+            "2026-12-10T09:14:00Z,auth-sso01,charlie,token_refresh,success\n"
+        ).encode("utf-8"),
+    },
+    "Endpoint Telemetry": {
+        "file_name": "endpoint_events.csv",
+        "content": (
+            "timestamp,source,host,event_type,severity\n"
+            "2026-12-10T10:00:00Z,epp-br07,ws-01,process_start,low\n"
+            "2026-12-10T10:05:00Z,epp-br11,ws-02,file_write,medium\n"
+            "2026-12-10T10:12:00Z,epp-br03,ws-03,usb_mount,high\n"
+            "not-a-timestamp,epp-br07,ws-04,alert,critical\n"
+        ).encode("utf-8"),
+    },
+}
+
+router = APIRouter(prefix="/api/ingestion", tags=["Data Ingestion"])
+
+
+class DriveSyncRequest(BaseModel):
+    folder_name: str
+    file_name: Optional[str] = None
+
+
+class ExternalSourceCreateRequest(BaseModel):
+    name: str
+    provider: str = "google_drive"
+    source_target: str
+    file_name: Optional[str] = None
+    auto_sync_enabled: bool = False
+    sync_interval_minutes: int = 15
+
+
+class ExternalSourceUpdateRequest(BaseModel):
+    auto_sync_enabled: Optional[bool] = None
+    sync_interval_minutes: Optional[int] = None
+
+
+def get_authenticated_user_id(request: Request) -> int:
+    user = getattr(request.state, "user", None)
+    if not user or "id" not in user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated.",
+        )
+    return int(user["id"])
+
+
+def get_visible_user_ids(actor_id: int, db: Session) -> Optional[list[int]]:
+    """Return workspace user IDs visible to actor (None means super_admin sees all)."""
+    actor = db.query(User).filter(User.id == actor_id).first()
+    if not actor:
+        return [actor_id]
+    access = get_or_create_user_access(actor, db)
+    if access.role == "super_admin":
+        return None
+
+    owner_id = get_workspace_owner_id(actor_id, db)
+    team_rows = (
+        db.query(UserAccess.user_id)
+        .filter((UserAccess.user_id == owner_id) | (UserAccess.created_by_user_id == owner_id))
+        .all()
+    )
+    ids = {row[0] for row in team_rows}
+    ids.add(owner_id)
+    ids.add(actor_id)
+    return list(ids)
+
+
+def serialize_upload(item: IngestionUpload) -> dict:
+    summary = {}
+    if item.validation_summary:
+        try:
+            summary = json.loads(item.validation_summary)
+        except json.JSONDecodeError:
+            summary = {}
+
+    return {
+        "id": item.id,
+        "file_name": item.file_name,
+        "file_format": item.file_format,
+        "file_size_bytes": item.file_size_bytes,
+        "source_type": item.source_type,
+        "folder_name": item.folder_name,
+        "total_records": item.total_records,
+        "records_accepted": item.records_accepted,
+        "records_rejected": item.records_rejected,
+        "status": item.status,
+        "validation_summary": summary,
+        "created_at": item.created_at.isoformat() if item.created_at else None,
+    }
+
+
+def serialize_external_source(src: ExternalDriveSource) -> dict:
+    return {
+        "id": src.id,
+        "name": src.name,
+        "provider": src.provider,
+        "source_target": src.source_target,
+        "file_name": src.file_name,
+        "auto_sync_enabled": bool(src.auto_sync_enabled),
+        "sync_interval_minutes": int(src.sync_interval_minutes),
+        "last_sync_status": src.last_sync_status,
+        "last_sync_message": src.last_sync_message,
+        "last_synced_at": src.last_synced_at.isoformat() if src.last_synced_at else None,
+        "created_at": src.created_at.isoformat() if src.created_at else None,
+    }
+
+
+def _load_dataframe(ext: str, raw_bytes: bytes) -> pd.DataFrame:
+    if ext == ".csv":
+        for encoding in ("utf-8-sig", "latin-1"):
+            try:
+                return pd.read_csv(io.BytesIO(raw_bytes), encoding=encoding, keep_default_na=True)
+            except UnicodeDecodeError:
+                continue
+            except pd.errors.EmptyDataError as exc:
+                raise HTTPException(status_code=400, detail="CSV file is empty.") from exc
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid CSV format: {exc}",
+                ) from exc
+        raise HTTPException(status_code=400, detail="Could not decode CSV file encoding.")
+
+    try:
+        text_content = raw_bytes.decode("utf-8-sig").strip()
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="JSON file must be UTF-8 encoded.") from exc
+
+    if not text_content:
+        raise HTTPException(status_code=400, detail="JSON file is empty.")
+
+    records = None
+    try:
+        parsed = json.loads(text_content)
+        if isinstance(parsed, list):
+            records = parsed
+        elif isinstance(parsed, dict):
+            for key in ("records", "logs", "events", "data", "items"):
+                if isinstance(parsed.get(key), list):
+                    records = parsed[key]
+                    break
+            if records is None:
+                records = [parsed]
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="JSON must contain an array of log objects or a log object.",
+            )
+    except json.JSONDecodeError:
+        ndjson_rows = []
+        for line in text_content.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                obj = json.loads(stripped)
+                if not isinstance(obj, dict):
+                    raise ValueError("Each NDJSON line must be a JSON object.")
+                ndjson_rows.append(obj)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid JSON syntax. Upload a valid JSON array or NDJSON log file.",
+                ) from exc
+        records = ndjson_rows
+
+    if not records or not all(isinstance(row, dict) for row in records):
+        raise HTTPException(
+            status_code=400,
+            detail="JSON file must contain at least one log object.",
+        )
+
+    return pd.DataFrame(records)
+
+
+def _detect_timestamp_column(df: pd.DataFrame) -> Optional[str]:
+    for col in df.columns:
+        col_lower = str(col).strip().lower()
+        if any(hint in col_lower for hint in TIMESTAMP_HINTS):
+            return str(col)
+    return None
+
+
+def parse_and_validate_telemetry(file_name: str, raw_bytes: bytes) -> dict:
+    ext = os.path.splitext(file_name or "")[1].lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported file format. Only CSV and JSON files are allowed.",
+        )
+
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    if len(raw_bytes) > MAX_FILE_SIZE_BYTES:
+        raise HTTPException(status_code=400, detail="File exceeds the 100 MB limit.")
+
+    df = _load_dataframe(ext, raw_bytes)
+    if df.empty or len(df.columns) == 0:
+        raise HTTPException(status_code=400, detail="File contains no telemetry rows.")
+
+    df = df.replace(r"^\s*$", pd.NA, regex=True)
+
+    total_records = int(len(df))
+    columns = [str(col) for col in df.columns]
+
+    missing_fields = {}
+    for col in columns:
+        missing_count = int(df[col].isna().sum())
+        if missing_count > 0:
+            missing_fields[col] = missing_count
+
+    timestamp_col = _detect_timestamp_column(df)
+    invalid_timestamp_mask = pd.Series(False, index=df.index)
+    invalid_timestamps = 0
+
+    if timestamp_col is not None:
+        parsed_ts = pd.to_datetime(df[timestamp_col], errors="coerce", utc=True)
+        invalid_timestamp_mask = parsed_ts.isna()
+        invalid_timestamps = int(invalid_timestamp_mask.sum())
+
+    sparse_row_mask = df.isna().sum(axis=1) > (len(columns) / 2.0)
+    rejected_mask = invalid_timestamp_mask | sparse_row_mask
+
+    records_rejected = int(rejected_mask.sum())
+    records_accepted = max(0, total_records - records_rejected)
+    ingestion_status = "Processed" if records_accepted > 0 else "Failed"
+
+    total_cells = total_records * len(columns)
+    total_missing_cells = sum(missing_fields.values())
+    completeness_pct = round(((total_cells - total_missing_cells) / total_cells) * 100, 1)
+
+    notes = []
+    if timestamp_col:
+        if invalid_timestamps > 0:
+            notes.append(f"{invalid_timestamps} row(s) have invalid or missing '{timestamp_col}' timestamps.")
+    else:
+        notes.append("No timestamp column auto-detected; checked row completeness only.")
+
+    for col, count in missing_fields.items():
+        if col != timestamp_col:
+            notes.append(f"Column '{col}' has {count} missing value(s).")
+
+    if not notes:
+        notes.append("All records passed schema and timestamp validation.")
+
+    return {
+        "file_format": ext.lstrip(".").upper(),
+        "file_size_bytes": len(raw_bytes),
+        "total_records": total_records,
+        "records_accepted": records_accepted,
+        "records_rejected": records_rejected,
+        "status": ingestion_status,
+        "validation_summary": {
+            "columns": columns,
+            "timestamp_column": timestamp_col,
+            "invalid_timestamps": invalid_timestamps,
+            "missing_fields": missing_fields,
+            "completeness_pct": completeness_pct,
+            "notes": notes,
+        },
+    }
+
+
+def _validate_safe_public_https_url(raw_url: str) -> None:
+    parsed = urlparse(raw_url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise HTTPException(
+            status_code=400,
+            detail="External links must use https:// with a valid public hostname.",
+        )
+
+    hostname = parsed.hostname.lower()
+    if hostname in {"localhost", "127.0.0.1", "0.0.0.0"}:
+        raise HTTPException(status_code=400, detail="Localhost URLs are not allowed.")
+
+    try:
+        resolved_ips = {info[4][0] for info in socket.getaddrinfo(hostname, None)}
+        for ip_str in resolved_ips:
+            ip_obj = ipaddress.ip_address(ip_str)
+            if (
+                ip_obj.is_private
+                or ip_obj.is_loopback
+                or ip_obj.is_link_local
+                or ip_obj.is_reserved
+                or ip_obj.is_multicast
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Private or internal network URLs are not allowed.",
+                )
+    except socket.gaierror as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not resolve hostname '{hostname}'. Check internet or URL.",
+        ) from exc
+
+
+def _resolve_external_download_url(provider: str, target: str) -> tuple[str, str]:
+    """Normalize Google Sheets / Google Drive share links into direct download URLs."""
+    cleaned = target.strip()
+    if provider == "google_sheets" or "docs.google.com/spreadsheets" in cleaned:
+        sheet_match = re.search(r"/spreadsheets/d/([a-zA-Z0-9_-]+)", cleaned)
+        if not sheet_match:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid Google Sheets URL. Copy the full link containing /spreadsheets/d/<ID>.",
+            )
+        sheet_id = sheet_match.group(1)
+        gid_match = re.search(r"gid=(\d+)", cleaned)
+        gid_part = f"&gid={gid_match.group(1)}" if gid_match else ""
+        return f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv{gid_part}", ".csv"
+
+    if provider == "google_drive" and ("drive.google.com" in cleaned or "docs.google.com" in cleaned):
+        file_match = re.search(r"/file/d/([a-zA-Z0-9_-]+)", cleaned)
+        if not file_match:
+            parsed = urlparse(cleaned)
+            qs = parse_qs(parsed.query)
+            file_id = (qs.get("id") or [None])[0]
+        else:
+            file_id = file_match.group(1)
+
+        if not file_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Please share a specific Google Drive file link (drive.google.com/file/d/<ID>/view) or select a preset folder.",
+            )
+        return f"https://drive.google.com/uc?export=download&id={file_id}", ""
+
+    return cleaned, ""
+
+
+def _fetch_external_source_bytes(src: ExternalDriveSource) -> tuple[str, bytes, str]:
+    """Fetch telemetry bytes from a connected preset folder, Google Drive/Sheet URL, or feed URL."""
+    target = src.source_target.strip()
+    if target in DRIVE_FOLDER_PRESETS:
+        preset = DRIVE_FOLDER_PRESETS[target]
+        chosen_name = (src.file_name or preset["file_name"]).strip()
+        return chosen_name, preset["content"], "Google Drive"
+
+    download_url, forced_ext = _resolve_external_download_url(src.provider, target)
+    _validate_safe_public_https_url(download_url)
+
+    req = urllib.request.Request(
+        download_url,
+        headers={"User-Agent": "CyberScope-Telemetry-Ingestor/1.0"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+            raw_bytes = resp.read(MAX_EXTERNAL_FETCH_BYTES + 1)
+            if len(raw_bytes) > MAX_EXTERNAL_FETCH_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Remote telemetry file exceeds 20 MB sync limit.",
+                )
+    except urllib.error.HTTPError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Remote source returned HTTP {exc.code}. Ensure the Drive/Sheet is shared publicly ('Anyone with the link -> Viewer').",
+        ) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Could not fetch external source: {exc}",
+        ) from exc
+
+    snippet = raw_bytes[:300].decode("utf-8", errors="ignore").lstrip().lower()
+    if "text/html" in content_type or snippet.startswith("<!doctype html") or snippet.startswith("<html"):
+        raise HTTPException(
+            status_code=400,
+            detail="Link returned a web login/HTML page instead of raw CSV/JSON. Share the Google Drive file or Sheet as 'Anyone with the link -> Viewer'.",
+        )
+
+    safe_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", src.name.strip()).strip("_").lower() or "external_telemetry"
+    inferred_ext = forced_ext
+    if not inferred_ext:
+        url_ext = os.path.splitext(urlparse(download_url).path)[1].lower()
+        if url_ext in ALLOWED_EXTENSIONS:
+            inferred_ext = url_ext
+        elif "json" in content_type or snippet.startswith("[") or snippet.startswith("{"):
+            inferred_ext = ".json"
+        else:
+            inferred_ext = ".csv"
+
+    target_file_name = (src.file_name or f"{safe_slug}{inferred_ext}").strip()
+    if not any(target_file_name.lower().endswith(ext) for ext in ALLOWED_EXTENSIONS):
+        target_file_name = f"{target_file_name}{inferred_ext}"
+
+    source_type_label = {
+        "google_drive": "Google Drive",
+        "google_sheets": "Google Sheets",
+        "external_url": "External Feed",
+    }.get(src.provider, "External Feed")
+
+    return target_file_name, raw_bytes, source_type_label
+
+
+def sync_single_external_source(src: ExternalDriveSource, db: Session, actor_user_id: Optional[int] = None) -> IngestionUpload:
+    """Pull remote/preset data, run Pandas validator, store upload batch, and update source status."""
+    try:
+        file_name, raw_bytes, source_type_label = _fetch_external_source_bytes(src)
+        result = parse_and_validate_telemetry(file_name, raw_bytes)
+
+        record = IngestionUpload(
+            user_id=actor_user_id or src.user_id,
+            file_name=file_name[:255],
+            file_format=result["file_format"],
+            file_size_bytes=result["file_size_bytes"],
+            source_type=source_type_label,
+            folder_name=src.name[:255],
+            total_records=result["total_records"],
+            records_accepted=result["records_accepted"],
+            records_rejected=result["records_rejected"],
+            status=result["status"],
+            validation_summary=json.dumps(result["validation_summary"]),
+        )
+        db.add(record)
+        src.last_sync_status = "Synced"
+        src.last_sync_message = (
+            f"Fetched {result['records_accepted']}/{result['total_records']} valid rows into '{file_name}'."
+        )
+        src.last_synced_at = datetime.now(timezone.utc)
+        db.commit()
+        db.refresh(record)
+        return record
+    except HTTPException as exc:
+        src.last_sync_status = "Error"
+        src.last_sync_message = str(exc.detail)
+        src.last_synced_at = datetime.now(timezone.utc)
+        db.commit()
+        raise
+    except Exception as exc:
+        src.last_sync_status = "Error"
+        src.last_sync_message = str(exc)
+        src.last_synced_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(status_code=500, detail=f"Sync failed: {exc}") from exc
+
+
+def run_due_automated_syncs(db: Session) -> int:
+    """Execute automated sync for any external drive/sheet whose interval has elapsed."""
+    now = datetime.now(timezone.utc)
+    enabled_sources = (
+        db.query(ExternalDriveSource)
+        .filter(ExternalDriveSource.auto_sync_enabled.is_(True))
+        .all()
+    )
+    synced_count = 0
+    for src in enabled_sources:
+        last_at = src.last_synced_at
+        if last_at is not None and last_at.tzinfo is None:
+            last_at = last_at.replace(tzinfo=timezone.utc)
+        due = last_at is None or (now - last_at) >= timedelta(minutes=max(1, int(src.sync_interval_minutes)))
+        if not due:
+            continue
+        try:
+            sync_single_external_source(src, db)
+            synced_count += 1
+        except Exception as exc:
+            logger.warning("Automated sync failed for source %s (%s): %s", src.id, src.name, exc)
+    return synced_count
+
+
+@router.post("/upload", status_code=status.HTTP_201_CREATED)
+async def upload_telemetry_file(
+    request: Request,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    safe_name = os.path.basename(file.filename or "").strip()
+    if not safe_name:
+        raise HTTPException(status_code=400, detail="File name is missing.")
+
+    raw_bytes = await file.read()
+    result = parse_and_validate_telemetry(safe_name, raw_bytes)
+
+    record = IngestionUpload(
+        user_id=user_id,
+        file_name=safe_name[:255],
+        file_format=result["file_format"],
+        file_size_bytes=result["file_size_bytes"],
+        source_type="Manual Upload",
+        total_records=result["total_records"],
+        records_accepted=result["records_accepted"],
+        records_rejected=result["records_rejected"],
+        status=result["status"],
+        validation_summary=json.dumps(result["validation_summary"]),
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+
+    return {
+        "message": f"File '{safe_name}' validated and saved.",
+        "upload": serialize_upload(record),
+    }
+
+
+@router.post("/drive-sync", status_code=status.HTTP_201_CREATED)
+def sync_from_google_drive(
+    payload: DriveSyncRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Quick-sync preset Google Drive folders (validated via Pandas and stored in Neon DB)."""
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    folder_name = payload.folder_name.strip()
+    preset = DRIVE_FOLDER_PRESETS.get(folder_name)
+    if not preset:
+        raise HTTPException(
+            status_code=400,
+            detail="Please choose a valid Google Drive folder.",
+        )
+
+    target_file_name = (payload.file_name or preset["file_name"]).strip()
+    result = parse_and_validate_telemetry(target_file_name, preset["content"])
+
+    record = IngestionUpload(
+        user_id=user_id,
+        file_name=target_file_name[:255],
+        file_format=result["file_format"],
+        file_size_bytes=result["file_size_bytes"],
+        source_type="Google Drive",
+        folder_name=folder_name[:255],
+        total_records=result["total_records"],
+        records_accepted=result["records_accepted"],
+        records_rejected=result["records_rejected"],
+        status=result["status"],
+        validation_summary=json.dumps(result["validation_summary"]),
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+
+    return {
+        "message": f"Synced '{target_file_name}' from Google Drive ({folder_name}).",
+        "upload": serialize_upload(record),
+    }
+
+
+@router.get("/external-sources")
+def list_external_sources(request: Request, db: Session = Depends(get_db)):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "view_logs", db)
+
+    visible_ids = get_visible_user_ids(user_id, db)
+    query = db.query(ExternalDriveSource)
+    if visible_ids is not None:
+        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
+
+    items = query.order_by(ExternalDriveSource.created_at.desc(), ExternalDriveSource.id.desc()).all()
+    return {"sources": [serialize_external_source(item) for item in items]}
+
+
+@router.post("/external-sources", status_code=status.HTTP_201_CREATED)
+def create_external_source(
+    payload: ExternalSourceCreateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    name = payload.name.strip()
+    provider = payload.provider.strip().lower()
+    source_target = payload.source_target.strip()
+    interval = max(1, min(1440, int(payload.sync_interval_minutes)))
+
+    if not name:
+        raise HTTPException(status_code=400, detail="Connection name is required.")
+    if provider not in VALID_PROVIDERS:
+        raise HTTPException(
+            status_code=400,
+            detail="Provider must be 'google_drive', 'google_sheets', or 'external_url'.",
+        )
+    if not source_target:
+        raise HTTPException(status_code=400, detail="Drive folder or link URL is required.")
+
+    if source_target not in DRIVE_FOLDER_PRESETS:
+        download_url, _ = _resolve_external_download_url(provider, source_target)
+        _validate_safe_public_https_url(download_url)
+
+    owner_id = get_workspace_owner_id(user_id, db)
+    src = ExternalDriveSource(
+        user_id=owner_id,
+        name=name[:150],
+        provider=provider,
+        source_target=source_target,
+        file_name=payload.file_name.strip()[:255] if payload.file_name else None,
+        auto_sync_enabled=bool(payload.auto_sync_enabled),
+        sync_interval_minutes=interval,
+        last_sync_status="Connected",
+        last_sync_message="Ready to fetch telemetry.",
+    )
+    db.add(src)
+    db.commit()
+    db.refresh(src)
+
+    return {
+        "message": f"Connected '{src.name}' successfully.",
+        "source": serialize_external_source(src),
+    }
+
+
+@router.patch("/external-sources/{source_id}")
+def update_external_source(
+    source_id: int,
+    payload: ExternalSourceUpdateRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    visible_ids = get_visible_user_ids(user_id, db)
+    query = db.query(ExternalDriveSource).filter(ExternalDriveSource.id == source_id)
+    if visible_ids is not None:
+        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
+
+    src = query.first()
+    if not src:
+        raise HTTPException(status_code=404, detail="Connected drive/source not found.")
+
+    if payload.auto_sync_enabled is not None:
+        src.auto_sync_enabled = bool(payload.auto_sync_enabled)
+    if payload.sync_interval_minutes is not None:
+        src.sync_interval_minutes = max(1, min(1440, int(payload.sync_interval_minutes)))
+
+    db.commit()
+    db.refresh(src)
+    return {
+        "message": "Automation schedule updated.",
+        "source": serialize_external_source(src),
+    }
+
+
+@router.post("/external-sources/sync-due")
+def trigger_all_automated_syncs(request: Request, db: Session = Depends(get_db)):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    visible_ids = get_visible_user_ids(user_id, db)
+    query = db.query(ExternalDriveSource).filter(ExternalDriveSource.auto_sync_enabled.is_(True))
+    if visible_ids is not None:
+        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
+
+    sources = query.all()
+    if not sources:
+        raise HTTPException(
+            status_code=400,
+            detail="No external drives have Auto-Fetch enabled yet.",
+        )
+
+    uploads = []
+    errors = []
+    for src in sources:
+        try:
+            rec = sync_single_external_source(src, db, actor_user_id=user_id)
+            uploads.append(serialize_upload(rec))
+        except HTTPException as exc:
+            errors.append(f"{src.name}: {exc.detail}")
+
+    return {
+        "message": f"Automated sync completed: {len(uploads)} source(s) fetched.",
+        "uploads": uploads,
+        "errors": errors,
+    }
+
+
+@router.post("/external-sources/{source_id}/sync", status_code=status.HTTP_201_CREATED)
+def sync_external_source_now(
+    source_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    visible_ids = get_visible_user_ids(user_id, db)
+    query = db.query(ExternalDriveSource).filter(ExternalDriveSource.id == source_id)
+    if visible_ids is not None:
+        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
+
+    src = query.first()
+    if not src:
+        raise HTTPException(status_code=404, detail="Connected drive/source not found.")
+
+    record = sync_single_external_source(src, db, actor_user_id=user_id)
+    db.refresh(src)
+
+    return {
+        "message": f"Fetched and validated '{record.file_name}' from '{src.name}'.",
+        "upload": serialize_upload(record),
+        "source": serialize_external_source(src),
+    }
+
+
+@router.delete("/external-sources/{source_id}")
+def delete_external_source(
+    source_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    visible_ids = get_visible_user_ids(user_id, db)
+    query = db.query(ExternalDriveSource).filter(ExternalDriveSource.id == source_id)
+    if visible_ids is not None:
+        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
+
+    src = query.first()
+    if not src:
+        raise HTTPException(status_code=404, detail="Connected drive/source not found.")
+
+    db.delete(src)
+    db.commit()
+    return {"message": "External drive connection removed."}
+
+
+@router.get("/history")
+def get_ingestion_history(
+    request: Request,
+    source: Optional[str] = Query(default=None),
+    upload_status: Optional[str] = Query(default=None, alias="status"),
+    search: Optional[str] = Query(default=None),
+    limit: Optional[int] = Query(default=None, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "view_logs", db)
+
+    visible_ids = get_visible_user_ids(user_id, db)
+    query = db.query(IngestionUpload)
+    if visible_ids is not None:
+        query = query.filter(IngestionUpload.user_id.in_(visible_ids))
+
+    if source and source.lower() != "all":
+        query = query.filter(IngestionUpload.source_type == source)
+
+    if upload_status and upload_status.lower() != "all":
+        query = query.filter(IngestionUpload.status == upload_status)
+
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        query = query.filter(IngestionUpload.file_name.ilike(pattern))
+
+    query = query.order_by(IngestionUpload.created_at.desc(), IngestionUpload.id.desc())
+
+    if limit:
+        query = query.limit(limit)
+
+    items = query.all()
+    return {
+        "uploads": [serialize_upload(item) for item in items],
+        "folders": list(DRIVE_FOLDER_PRESETS.keys()),
+    }
+
+
+@router.delete("/{upload_id}")
+def delete_ingestion_upload(
+    upload_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    visible_ids = get_visible_user_ids(user_id, db)
+    query = db.query(IngestionUpload).filter(IngestionUpload.id == upload_id)
+    if visible_ids is not None:
+        query = query.filter(IngestionUpload.user_id.in_(visible_ids))
+
+    record = query.first()
+    if not record:
+        raise HTTPException(status_code=404, detail="Upload record not found.")
+
+    db.delete(record)
+    db.commit()
+    return {"message": "Upload record deleted."}

@@ -3,20 +3,22 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle } from 'lucide-react';
 import Sidebar from './Sidebar';
 import Header from './Header';
-import { clearAuthSession } from '../utils/api';
+import { apiRequest, clearAuthSession, getRefreshToken } from '../utils/api';
 
 const ROUTE_META = {
-  '/dashboard': { section: 'Monitor', title: 'Dashboard' },
-  '/sources': { section: 'Monitor', title: 'Sources' },
-  '/analysis': { section: 'Monitor', title: 'Anomalies' },
-  '/anomalies': { section: 'Monitor', title: 'Anomalies' },
-  '/visibility-gaps': { section: 'Monitor', title: 'Visibility gaps' },
-  '/telemetry': { section: 'Data', title: 'Imports' },
-  '/imports': { section: 'Data', title: 'Imports' },
-  '/google-drive-sync': { section: 'Data', title: 'Google Drive sync' },
+  '/dashboard': { section: 'Monitor', title: 'Home' },
+  '/sources': { section: 'Monitor', title: 'Telemetry Sources' },
+  '/telemetry': { section: 'Data', title: 'Data Ingestion' },
+  '/imports': { section: 'Data', title: 'Data Ingestion' },
+  '/google-drive-sync': { section: 'Data', title: 'Data Ingestion' },
+  '/analysis': { section: 'Analyze', title: 'Quality Analysis' },
+  '/anomalies': { section: 'Analyze', title: 'Anomaly & Visibility' },
+  '/visibility-gaps': { section: 'Analyze', title: 'Anomaly & Visibility' },
   '/reports': { section: 'Data', title: 'Reports' },
-  '/users': { section: 'Admin', title: 'Users and roles' },
-  '/profile': { section: 'Account', title: 'Profile' },
+  '/users': { section: 'Admin', title: 'User Management' },
+  '/org-admins': { section: 'Admin', title: 'Org & Admins' },
+  '/super-admin': { section: 'Admin', title: 'Org & Admins' },
+  '/profile': { section: 'Account', title: 'Settings' },
 };
 
 function Layout() {
@@ -45,9 +47,18 @@ function Layout() {
   }, [sidebarOpen, logoutModalOpen]);
 
   const handleConfirmLogout = () => {
+    const refreshToken = getRefreshToken();
     setLogoutModalOpen(false);
     clearAuthSession();
+    if (refreshToken) {
+      apiRequest('/api/auth/logout', {
+        method: 'POST',
+        body: { refresh_token: refreshToken },
+        skipRefresh: true,
+      }).catch(() => {});
+    }
     navigate('/login', {
+      replace: true,
       state: { successMessage: 'You have been logged out successfully.' },
     });
   };
