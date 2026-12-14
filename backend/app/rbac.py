@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import json
-from fastapi import HTTPException, status
+from typing import Optional
+from fastapi import HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.models.access import SystemSetting, UserAccess
@@ -99,6 +100,14 @@ def serialize_user_with_access(user: User, db: Session) -> dict:
     """Return safe public user fields including role, permissions, and account status."""
     access = get_or_create_user_access(user, db)
     perms = normalize_permissions(access.permissions, access.role)
+    setup_status = "confirmed" if access.email_confirmed else "pending"
+    if not access.is_active:
+        account_status = "disabled"
+    elif not access.email_confirmed:
+        account_status = "pending"
+    else:
+        account_status = "active"
+
     return {
         "id": user.id,
         "full_name": user.full_name,
@@ -107,6 +116,9 @@ def serialize_user_with_access(user: User, db: Session) -> dict:
         "permissions": perms,
         "email_confirmed": bool(access.email_confirmed),
         "is_active": bool(access.is_active),
+        "setup_status": setup_status,
+        "account_status": account_status,
+        "request_sent_at": access.created_at.isoformat() if access.created_at else None,
         "created_by_user_id": access.created_by_user_id,
     }
 
@@ -150,6 +162,37 @@ def get_workspace_owner_id(user_id: int, db: Session) -> int:
     if access.role == "employee" and access.created_by_user_id:
         return int(access.created_by_user_id)
     return user_id
+
+
+def get_actor_user_id(request: Request) -> int:
+    user = getattr(request.state, "user", None)
+    if not user or "id" not in user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated.",
+        )
+    return int(user["id"])
+
+
+def get_visible_user_ids(actor_id: int, db: Session) -> Optional[list[int]]:
+    """Return workspace user IDs visible to actor (None means super_admin sees all)."""
+    actor = db.query(User).filter(User.id == actor_id).first()
+    if not actor:
+        return [actor_id]
+    access = get_or_create_user_access(actor, db)
+    if access.role == "super_admin":
+        return None
+
+    owner_id = get_workspace_owner_id(actor_id, db)
+    team_rows = (
+        db.query(UserAccess.user_id)
+        .filter((UserAccess.user_id == owner_id) | (UserAccess.created_by_user_id == owner_id))
+        .all()
+    )
+    ids = {row[0] for row in team_rows}
+    ids.add(owner_id)
+    ids.add(actor_id)
+    return list(ids)
 
 
 def get_setting_bool(key: str, db: Session, default: bool = True) -> bool:

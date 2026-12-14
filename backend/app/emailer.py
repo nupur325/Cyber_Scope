@@ -98,10 +98,10 @@ def send_account_setup_email(
     login_url = f"{get_frontend_base_url()}/login"
 
     if require_confirmation:
-        subject = f"CyberScope {role_label} Account Confirmation Required"
+        subject = f"Action Required: Accept Your CyberScope {role_label} Setup Invitation"
         action_line = (
-            f"Your {role_label} account was registered by {created_by_name}.\n"
-            f"Please confirm your email before signing in by opening this link:\n{setup_link}\n"
+            f"Your {role_label} account was invited by {created_by_name} with access: {permissions_summary}.\n"
+            f"Status: Pending Setup — click the Accept & Complete Setup link below before signing in:\n{setup_link}\n"
         )
     else:
         subject = f"Welcome to CyberScope — Your {role_label} Login Setup"
@@ -130,7 +130,7 @@ def send_account_setup_email(
       <p style="margin: 20px 0;">
         <a href="{setup_link}"
            style="background:#166bf1;color:#ffffff;padding:11px 20px;border-radius:8px;text-decoration:none;font-weight:600;display:inline-block;">
-          {"Confirm Email & Activate Account" if require_confirmation else "Confirm Setup & Sign In"}
+          {"Accept Invitation & Complete Setup" if require_confirmation else "Confirm Setup & Sign In"}
         </a>
       </p>
       <p style="font-size: 13px; color: #50648a;">
@@ -182,6 +182,24 @@ def send_password_reset_otp_email(
     # Only include dev_otp when SMTP did NOT send (so testing works before SMTP setup, without leaking live SMTP OTPs)
     res["dev_otp"] = None if res["sent"] else otp_code
     return res
+
+
+def send_smtp_test_email(to_email: str, full_name: str) -> dict:
+    """Send a diagnostic test email to verify SMTP credentials configured in backend/.env."""
+    subject = "CyberScope SMTP Test Email"
+    body_text = (
+        f"Hello {full_name},\n\n"
+        "Your CyberScope SMTP mail configuration is working properly.\n\n"
+        "— CyberScope Security Telemetry Platform"
+    )
+    body_html = f"""
+    <div style="font-family: Inter, Arial, sans-serif; color: #14213d; line-height: 1.6; max-width: 520px;">
+      <h2 style="color: #15233e; margin-bottom: 8px;">CyberScope Mail Test</h2>
+      <p>Hello <strong>{full_name}</strong>,</p>
+      <p>Your SMTP mail server settings in <code>backend/.env</code> are active and delivering emails properly.</p>
+    </div>
+    """
+    return _send_smtp_message(to_email, subject, body_text, body_html, preview_payload=None)
 
 
 def mask_smtp_config_summary() -> Optional[dict]:
