@@ -86,7 +86,7 @@ class TestAuthenticationFlow(unittest.TestCase):
 
     def test_forgot_password_otp_and_change_password_flow(self):
         email = f"auth_otp_{uuid.uuid4().hex[:8]}@cyberscope.local"
-        _, access_1, refresh_1 = register_and_login("OTP Tester", email)
+        _, _, refresh_1 = register_and_login("OTP Tester", email)
 
         # Trigger OTP without SMTP configured (returns dev_otp + otp_challenge)
         code_fp, fp_data = api_json("POST", "/api/auth/forgot-password", {"email": email})
@@ -141,7 +141,10 @@ class TestAuthenticationFlow(unittest.TestCase):
             {"email": email, "password": "NewPassword123!"},
         )
         self.assertEqual(code_new_login, 200)
-        self.assertNotEqual(new_login["access_token"], access_1)
+        self.assertNotEqual(new_login["refresh_token"], refresh_1)
+
+        code_me, _ = api_json("GET", "/api/auth/me", token=new_login["access_token"])
+        self.assertEqual(code_me, 200)
 
 
 if __name__ == "__main__":
