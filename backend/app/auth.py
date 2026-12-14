@@ -18,12 +18,13 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.emailer import send_password_reset_otp_email
-from app.models.access import UserAccess
+from app.models.access import RefreshToken, UserAccess
 from app.models.user import User
 from app.rbac import (
     FULL_PERMISSIONS,
     ensure_primary_super_admin,
     get_or_create_user_access,
+    normalize_permissions,
     serialize_user_with_access,
 )
 
@@ -41,9 +42,24 @@ if not JWT_SECRET:
         "JWT_SECRET is not set in backend/.env; using temporary development fallback secret."
     )
 
+def _parse_positive_int(env_name: str, default: int) -> int:
+    raw = (os.getenv(env_name) or "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+        return parsed if parsed > 0 else default
+    except ValueError:
+        return default
+
+
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRE_HOURS = 24
-JWT_REMEMBER_DAYS = 7
+ACCESS_TOKEN_EXPIRE_HOURS = _parse_positive_int("ACCESS_TOKEN_EXPIRE_HOURS", 48)
+ACCESS_REMEMBER_DAYS = _parse_positive_int("ACCESS_REMEMBER_DAYS", 10)
+REFRESH_TOKEN_EXPIRE_DAYS = _parse_positive_int("REFRESH_TOKEN_EXPIRE_DAYS", 14)
+REFRESH_REMEMBER_DAYS = _parse_positive_int("REFRESH_REMEMBER_DAYS", 30)
+JWT_EXPIRE_HOURS = ACCESS_TOKEN_EXPIRE_HOURS
+JWT_REMEMBER_DAYS = ACCESS_REMEMBER_DAYS
 OTP_EXPIRE_MINUTES = 10
 MAX_OTP_ATTEMPTS = 5
 MAX_BCRYPT_BYTES = 72
@@ -87,8 +103,24 @@ class UpdateProfileRequest(BaseModel):
     full_name: str
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+    confirm_password: str
+
+
 class VerifyEmailRequest(BaseModel):
     token: str
+    new_password: str | None = None
+    confirm_password: str | None = None
+
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = None
 
 
 def serialize_user(user: User, db: Session | None = None) -> dict:
@@ -144,17 +176,132 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
     return bcrypt.checkpw(password_bytes, password_hash.encode("utf-8"))
 
 
+def _hash_token(raw_token: str) -> str:
+    """Compute a SHA-256 hex digest before persisting refresh tokens."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _as_utc(dt: datetime) -> datetime:
+    """Normalize naive datetimes (e.g. SQLite) to timezone-aware UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def create_access_token(user: User, remember_me: bool = False, role: str = "admin") -> str:
-    """Generate a signed JWT token containing basic user claims."""
-    lifetime = timedelta(days=JWT_REMEMBER_DAYS) if remember_me else timedelta(hours=JWT_EXPIRE_HOURS)
+    """Generate a signed JWT access token containing basic user claims."""
+    lifetime = (
+        timedelta(days=ACCESS_REMEMBER_DAYS)
+        if remember_me
+        else timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+    )
     payload = {
         "sub": str(user.id),
         "email": user.email,
         "full_name": user.full_name,
         "role": role,
+        "remember_me": bool(remember_me),
+        "token_type": "access",
         "exp": datetime.now(timezone.utc) + lifetime,
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
+def create_refresh_token(user: User, db: Session, remember_me: bool = False) -> tuple[str, int]:
+    """Generate and persist a hashed, revocable JWT refresh token."""
+    lifetime = (
+        timedelta(days=REFRESH_REMEMBER_DAYS)
+        if remember_me
+        else timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS)
+    )
+    expires_at = datetime.now(timezone.utc) + lifetime
+    jti = uuid.uuid4().hex
+    payload = {
+        "sub": str(user.id),
+        "jti": jti,
+        "token_type": "refresh",
+        "remember_me": bool(remember_me),
+        "exp": expires_at,
+    }
+    raw_token = jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_jti=jti,
+            token_hash=_hash_token(raw_token),
+            remember_me=bool(remember_me),
+            expires_at=expires_at,
+        )
+    )
+    return raw_token, int(lifetime.total_seconds())
+
+
+def issue_session_tokens(
+    user: User,
+    access: UserAccess,
+    remember_me: bool,
+    db: Session,
+) -> dict:
+    """Mint access + refresh token pair, commit DB state, and build auth payload."""
+    access_token = create_access_token(user, remember_me=remember_me, role=access.role)
+    refresh_token, refresh_expires_in = create_refresh_token(
+        user,
+        db,
+        remember_me=remember_me,
+    )
+    db.commit()
+
+    access_expires_in = int(
+        (
+            timedelta(days=ACCESS_REMEMBER_DAYS)
+            if remember_me
+            else timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS)
+        ).total_seconds()
+    )
+    return {
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+        "expires_in": access_expires_in,
+        "refresh_expires_in": refresh_expires_in,
+        "user": serialize_user(user, db),
+    }
+
+
+def revoke_refresh_token(raw_token: str, db: Session) -> bool:
+    """Mark a single refresh token as revoked by hash."""
+    clean_token = (raw_token or "").strip()
+    if not clean_token:
+        return False
+    record = (
+        db.query(RefreshToken)
+        .filter(
+            RefreshToken.token_hash == _hash_token(clean_token),
+            RefreshToken.revoked_at.is_(None),
+        )
+        .first()
+    )
+    if not record:
+        return False
+    record.revoked_at = datetime.now(timezone.utc)
+    db.commit()
+    return True
+
+
+def revoke_user_refresh_tokens(user_id: int, db: Session, *, commit: bool = False) -> int:
+    """Revoke all active refresh tokens belonging to a user."""
+    now = datetime.now(timezone.utc)
+    updated = (
+        db.query(RefreshToken)
+        .filter(
+            RefreshToken.user_id == user_id,
+            RefreshToken.revoked_at.is_(None),
+        )
+        .update({"revoked_at": now}, synchronize_session=False)
+    )
+    if commit:
+        db.commit()
+    return updated
 
 
 def create_email_verify_token(user: User) -> str:
@@ -169,13 +316,29 @@ def create_email_verify_token(user: User) -> str:
 
 
 def decode_access_token(token: str) -> dict:
-    """Decode and validate a JWT token, enforcing signature and expiration."""
-    return jwt.decode(
+    """Decode and validate a JWT access/purpose token, rejecting refresh tokens."""
+    decoded = jwt.decode(
         token,
         JWT_SECRET,
         algorithms=[JWT_ALGORITHM],
         options={"require": ["exp", "sub"]},
     )
+    if decoded.get("token_type") == "refresh":
+        raise jwt.InvalidTokenError("Refresh token cannot be used as an access token.")
+    return decoded
+
+
+def decode_refresh_token(token: str) -> dict:
+    """Decode and validate a JWT refresh token."""
+    decoded = jwt.decode(
+        token,
+        JWT_SECRET,
+        algorithms=[JWT_ALGORITHM],
+        options={"require": ["exp", "sub", "jti"]},
+    )
+    if decoded.get("token_type") != "refresh":
+        raise jwt.InvalidTokenError("Invalid refresh token type.")
+    return decoded
 
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
@@ -265,16 +428,91 @@ def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
     if not access.email_confirmed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Please confirm your email address using the confirmation link before signing in.",
+            detail="Your setup request is pending. Please open your setup email link and click Accept & Complete Setup before signing in.",
         )
 
-    token = create_access_token(user, remember_me=payload.remember_me, role=access.role)
+    return issue_session_tokens(user, access, bool(payload.remember_me), db)
 
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": serialize_user(user, db),
-    }
+
+@router.post("/refresh")
+def refresh_session(payload: RefreshTokenRequest, db: Session = Depends(get_db)):
+    """Exchange a valid refresh token for a rotated access + refresh token pair."""
+    clean_token = (payload.refresh_token or "").strip()
+    if not clean_token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token is missing.",
+        )
+
+    try:
+        decoded = decode_refresh_token(clean_token)
+        user_id = int(decoded["sub"])
+        jti = str(decoded["jti"])
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired. Please sign in again.",
+        ) from exc
+    except (jwt.InvalidTokenError, KeyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid refresh token.",
+        ) from exc
+
+    record = (
+        db.query(RefreshToken)
+        .filter(
+            RefreshToken.token_hash == _hash_token(clean_token),
+            RefreshToken.token_jti == jti,
+            RefreshToken.user_id == user_id,
+        )
+        .first()
+    )
+    now = datetime.now(timezone.utc)
+    if not record or record.revoked_at is not None or _as_utc(record.expires_at) <= now:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token is expired or revoked. Please sign in again.",
+        )
+
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        record.revoked_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account no longer exists.",
+        )
+
+    access = get_or_create_user_access(user, db)
+    if not access.is_active:
+        record.revoked_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account has been disabled by an administrator.",
+        )
+
+    if not access.email_confirmed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your setup request is pending. Please open your setup email link and click Accept & Complete Setup before signing in.",
+        )
+
+    # Rotate: invalidate the used refresh token before issuing the replacement pair
+    record.revoked_at = now
+    return issue_session_tokens(user, access, bool(record.remember_me), db)
+
+
+@router.post("/logout")
+def logout_session(
+    payload: LogoutRequest | None = None,
+    db: Session = Depends(get_db),
+):
+    """Revoke the provided refresh token on logout."""
+    if payload and payload.refresh_token:
+        revoke_refresh_token(payload.refresh_token, db)
+    return {"message": "Logged out successfully."}
 
 
 def _password_fingerprint(password_hash: str) -> str:
@@ -469,12 +707,13 @@ def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db))
         )
 
     user.password_hash = hash_password(new_password)
+    revoke_user_refresh_tokens(user.id, db)
     db.commit()
 
     return {"message": "Password reset successful. Please sign in with your new password."}
 
 
-def _confirm_email_from_token(token: str, db: Session) -> dict:
+def _decode_email_verify_token(token: str, db: Session) -> tuple[User, UserAccess]:
     clean_token = (token or "").strip()
     if not clean_token:
         raise HTTPException(status_code=400, detail="Verification token is missing.")
@@ -487,7 +726,7 @@ def _confirm_email_from_token(token: str, db: Session) -> dict:
     except jwt.ExpiredSignatureError as exc:
         raise HTTPException(
             status_code=400,
-            detail="Confirmation link has expired. Ask your administrator to recreate or resend access.",
+            detail="Confirmation link has expired. Ask your administrator to resend the setup request.",
         ) from exc
     except (jwt.InvalidTokenError, KeyError, ValueError) as exc:
         raise HTTPException(
@@ -500,13 +739,44 @@ def _confirm_email_from_token(token: str, db: Session) -> dict:
         raise HTTPException(status_code=404, detail="User account not found.")
 
     access = get_or_create_user_access(user, db)
+    return user, access
+
+
+def _confirm_email_from_token(
+    token: str,
+    db: Session,
+    new_password: str | None = None,
+    confirm_password: str | None = None,
+) -> dict:
+    user, access = _decode_email_verify_token(token, db)
+
+    if new_password or confirm_password:
+        validate_password_rules(new_password or "", confirm_password or "")
+        user.password_hash = hash_password(new_password or "")
+
     access.email_confirmed = True
     db.commit()
 
     return {
-        "message": "Email confirmed successfully! You can now sign in to CyberScope.",
+        "message": "Invitation accepted and account setup confirmed! You can now sign in to CyberScope.",
         "email": user.email,
         "role": access.role,
+    }
+
+
+@router.get("/verify-email/preview")
+def verify_email_preview(token: str = Query(...), db: Session = Depends(get_db)):
+    """Read-only preview of an invitation link before the user clicks Accept."""
+    user, access = _decode_email_verify_token(token, db)
+    perms = normalize_permissions(access.permissions, access.role)
+    return {
+        "valid": True,
+        "full_name": user.full_name,
+        "email": user.email,
+        "role": access.role,
+        "permissions": perms,
+        "already_confirmed": bool(access.email_confirmed),
+        "is_active": bool(access.is_active),
     }
 
 
@@ -517,7 +787,12 @@ def verify_email_get(token: str = Query(...), db: Session = Depends(get_db)):
 
 @router.post("/verify-email")
 def verify_email_post(payload: VerifyEmailRequest, db: Session = Depends(get_db)):
-    return _confirm_email_from_token(payload.token, db)
+    return _confirm_email_from_token(
+        payload.token,
+        db,
+        new_password=payload.new_password,
+        confirm_password=payload.confirm_password,
+    )
 
 
 @router.get("/me")
@@ -580,9 +855,54 @@ def update_profile(
     db.refresh(user)
 
     access = get_or_create_user_access(user, db)
-    updated_token = create_access_token(user, role=access.role)
+    updated_token = create_access_token(
+        user,
+        remember_me=bool(token_user.get("remember_me", False)),
+        role=access.role,
+    )
     return {
         "message": "Profile updated successfully.",
         "access_token": updated_token,
         "user": serialize_user(user, db),
+    }
+
+
+@router.put("/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Change password for the currently signed-in user after verifying current password."""
+    token_user = getattr(request.state, "user", None)
+    if not token_user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated.",
+        )
+
+    if not payload.current_password:
+        raise HTTPException(status_code=400, detail="Current password is required.")
+
+    validate_password_rules(payload.new_password, payload.confirm_password)
+
+    user = db.query(User).filter(User.id == token_user["id"]).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found.")
+
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status_code=400, detail="Current password is incorrect.")
+
+    user.password_hash = hash_password(payload.new_password)
+    revoke_user_refresh_tokens(user.id, db)
+    access = get_or_create_user_access(user, db)
+    session_payload = issue_session_tokens(
+        user,
+        access,
+        bool(token_user.get("remember_me", False)),
+        db,
+    )
+    return {
+        "message": "Password changed successfully.",
+        **session_payload,
     }
