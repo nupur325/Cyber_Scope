@@ -7,7 +7,6 @@ import {
   Plus,
   Send,
   ShieldCheck,
-  Trash2,
   UserCheck,
   UserPlus,
   Users,
@@ -19,6 +18,7 @@ import {
   getUtf8ByteLength,
   isValidEmail,
 } from '../utils/api';
+import { AccountStatusPill, SetupStatusPills } from '../components/AccountStatusPills';
 import '../styles/pages.css';
 
 function SuperAdmin() {
@@ -210,21 +210,6 @@ function SuperAdmin() {
     }
   };
 
-  const handleDeleteAccount = async (userObj) => {
-    setError('');
-    setSuccess('');
-    try {
-      const data = await apiRequest(`/api/access/users/${userObj.id}`, {
-        method: 'DELETE',
-        auth: true,
-      });
-      setSuccess(data?.message || 'Account removed.');
-      await refreshOverview();
-    } catch (err) {
-      setError(err.message || 'Could not remove account.');
-    }
-  };
-
   const handleCopySetupLink = async (link) => {
     try {
       await navigator.clipboard.writeText(link);
@@ -239,7 +224,7 @@ function SuperAdmin() {
       <div className="figma-page-header">
         <div className="figma-page-heading-group">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <h1 className="figma-page-title">Super Admin Console</h1>
+            <h1 className="figma-page-title">Org &amp; Admins</h1>
             <span className="role-pill role-pill-super_admin">
               <ShieldCheck size={14} aria-hidden="true" />
               Super Admin
@@ -369,7 +354,7 @@ function SuperAdmin() {
               className="btn-blue-primary"
               style={{ height: '40px', padding: '0 16px' }}
             >
-              Verify Email Link
+              Open Accept Setup Link
             </a>
           </div>
         </section>
@@ -516,7 +501,7 @@ function SuperAdmin() {
               <tr>
                 <th>Admin (End-User)</th>
                 <th>Assigned Employees &amp; Permissions</th>
-                <th>Email Status</th>
+                <th>Setup Request</th>
                 <th>Account Status</th>
                 <th>Actions</th>
               </tr>
@@ -550,6 +535,18 @@ function SuperAdmin() {
                             <div key={emp.id} className="hierarchy-emp-chip">
                               <span style={{ fontWeight: 600 }}>{emp.full_name}</span>
                               <span style={{ color: '#64748b' }}>({emp.email})</span>
+                              <span
+                                className={`cs-pill ${
+                                  !emp.is_active
+                                    ? 'cs-pill-inactive'
+                                    : emp.email_confirmed
+                                      ? 'cs-pill-completed'
+                                      : 'cs-pill-medium'
+                                }`}
+                                style={{ padding: '2px 8px', fontSize: '11px' }}
+                              >
+                                {!emp.is_active ? 'Disabled' : emp.email_confirmed ? 'Confirmed' : 'Pending'}
+                              </span>
                               <div className="perm-tags-wrap">
                                 {emp.permissions?.view_logs && <span className="perm-tag">Checking Logs</span>}
                                 {emp.permissions?.edit_logs && <span className="perm-tag">Changing Logs</span>}
@@ -561,16 +558,13 @@ function SuperAdmin() {
                       )}
                     </td>
                     <td>
-                      <span className={`cs-pill ${admin.email_confirmed ? 'cs-pill-completed' : 'cs-pill-medium'}`}>
-                        <span className="cs-pill-dot" />
-                        {admin.email_confirmed ? 'Confirmed' : 'Pending Email'}
-                      </span>
+                      <SetupStatusPills emailConfirmed={Boolean(admin.email_confirmed)} />
                     </td>
                     <td>
-                      <span className={`cs-pill ${admin.is_active ? 'cs-pill-active' : 'cs-pill-inactive'}`}>
-                        <span className="cs-pill-dot" />
-                        {admin.is_active ? 'Active' : 'Disabled'}
-                      </span>
+                      <AccountStatusPill
+                        isActive={Boolean(admin.is_active)}
+                        emailConfirmed={Boolean(admin.email_confirmed)}
+                      />
                     </td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -590,15 +584,6 @@ function SuperAdmin() {
                           onClick={() => handleToggleAccountStatus(admin)}
                         >
                           {admin.is_active ? 'Disable' : 'Enable'}
-                        </button>
-                        <button
-                          type="button"
-                          className="table-icon-btn"
-                          title="Remove Admin"
-                          aria-label={`Remove ${admin.full_name}`}
-                          onClick={() => handleDeleteAccount(admin)}
-                        >
-                          <Trash2 size={15} />
                         </button>
                       </div>
                     </td>
@@ -622,7 +607,8 @@ function SuperAdmin() {
                   <th>Employee</th>
                   <th>Email</th>
                   <th>Authorizations</th>
-                  <th>Status</th>
+                  <th>Setup Request</th>
+                  <th>Account Status</th>
                   <th>Actions</th>
                 </tr>
               </thead>
@@ -639,19 +625,22 @@ function SuperAdmin() {
                       </div>
                     </td>
                     <td>
-                      <span className={`cs-pill ${emp.is_active ? 'cs-pill-active' : 'cs-pill-inactive'}`}>
-                        <span className="cs-pill-dot" />
-                        {emp.is_active ? 'Active' : 'Disabled'}
-                      </span>
+                      <SetupStatusPills emailConfirmed={Boolean(emp.email_confirmed)} />
+                    </td>
+                    <td>
+                      <AccountStatusPill
+                        isActive={Boolean(emp.is_active)}
+                        emailConfirmed={Boolean(emp.email_confirmed)}
+                      />
                     </td>
                     <td>
                       <button
                         type="button"
-                        className="table-icon-btn"
-                        aria-label={`Remove ${emp.full_name}`}
-                        onClick={() => handleDeleteAccount(emp)}
+                        className="btn-outline-soft"
+                        style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                        onClick={() => handleToggleAccountStatus(emp)}
                       >
-                        <Trash2 size={15} />
+                        {emp.is_active ? 'Disable' : 'Enable'}
                       </button>
                     </td>
                   </tr>

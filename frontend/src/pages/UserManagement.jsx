@@ -5,12 +5,13 @@ import {
   Edit3,
   Mail,
   Plus,
+  Send,
   Shield,
-  Trash2,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
+import { AccountStatusPill, SetupStatusPills } from '../components/AccountStatusPills';
 import {
   apiRequest,
   formatRoleLabel,
@@ -215,18 +216,27 @@ function UserManagement() {
     }
   };
 
-  const handleDeleteMember = async (member) => {
+  const handleResendRequest = async (member, requireReconfirm = false) => {
     setError('');
     setSuccess('');
     try {
-      const data = await apiRequest(`/api/access/users/${member.id}`, {
-        method: 'DELETE',
+      const data = await apiRequest(`/api/access/users/${member.id}/resend-confirmation`, {
+        method: 'POST',
         auth: true,
+        body: { require_reconfirm: requireReconfirm },
       });
-      setSuccess(data?.message || 'User removed.');
+      setSuccess(data?.message || `Setup request sent to ${member.email}.`);
+      if (data?.email_status?.preview) {
+        setEmailNotice({
+          ...data.email_status,
+          assignedRole: member.role,
+          emailConfirmationRequired: !data?.user?.email_confirmed,
+        });
+        setCopiedLink(false);
+      }
       await fetchMembers();
     } catch (err) {
-      setError(err.message || 'Could not delete user.');
+      setError(err.message || 'Could not send setup invitation.');
     }
   };
 
@@ -239,7 +249,8 @@ function UserManagement() {
     }
   };
 
-  const activeCount = members.filter((m) => m.is_active).length;
+  const activeCount = members.filter((m) => m.is_active && m.email_confirmed).length;
+  const pendingCount = members.filter((m) => !m.email_confirmed).length;
   const employeeCount = members.filter((m) => m.role === 'employee').length;
 
   return (
@@ -290,7 +301,9 @@ function UserManagement() {
           <div className="quality-kpi-body">
             <span className="quality-kpi-label">Active Accounts</span>
             <span className="quality-kpi-value">{activeCount}</span>
-            <span className="quality-kpi-trend">JWT + Role verified</span>
+            <span className="quality-kpi-trend">
+              {pendingCount > 0 ? `${pendingCount} pending setup` : 'Confirmed & JWT verified'}
+            </span>
           </div>
         </div>
 
@@ -377,7 +390,7 @@ function UserManagement() {
               className="btn-blue-primary"
               style={{ height: '40px', padding: '0 16px' }}
             >
-              Open Confirmation Link
+              Open Accept Setup Link
             </a>
           </div>
         </section>
@@ -399,7 +412,7 @@ function UserManagement() {
                 <th>Email</th>
                 <th>Role</th>
                 <th>Authorizations</th>
-                <th>Email Status</th>
+                <th>Setup Request</th>
                 <th>Account Status</th>
                 <th>Actions</th>
               </tr>
@@ -464,28 +477,17 @@ function UserManagement() {
                         </div>
                       </td>
                       <td>
-                        <span
-                          className={`cs-pill ${
-                            member.email_confirmed ? 'cs-pill-completed' : 'cs-pill-medium'
-                          }`}
-                        >
-                          <span className="cs-pill-dot" />
-                          {member.email_confirmed ? 'Confirmed' : 'Pending Email'}
-                        </span>
+                        <SetupStatusPills emailConfirmed={Boolean(member.email_confirmed)} />
                       </td>
                       <td>
-                        <span
-                          className={`cs-pill ${
-                            member.is_active ? 'cs-pill-active' : 'cs-pill-inactive'
-                          }`}
-                        >
-                          <span className="cs-pill-dot" />
-                          {member.is_active ? 'Active' : 'Disabled'}
-                        </span>
+                        <AccountStatusPill
+                          isActive={Boolean(member.is_active)}
+                          emailConfirmed={Boolean(member.email_confirmed)}
+                        />
                       </td>
                       <td>
                         {canManageRow ? (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                             {member.role === 'employee' && (
                               <button
                                 type="button"
@@ -499,20 +501,24 @@ function UserManagement() {
                             )}
                             <button
                               type="button"
+                              className="table-icon-btn"
+                              title={
+                                member.email_confirmed
+                                  ? 'Send setup link & require acceptance'
+                                  : 'Resend pending setup request'
+                              }
+                              aria-label={`Send setup request to ${member.full_name}`}
+                              onClick={() => handleResendRequest(member, Boolean(member.email_confirmed))}
+                            >
+                              <Send size={15} />
+                            </button>
+                            <button
+                              type="button"
                               className="btn-outline-soft"
                               style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
                               onClick={() => handleToggleActive(member)}
                             >
                               {member.is_active ? 'Disable' : 'Enable'}
-                            </button>
-                            <button
-                              type="button"
-                              className="table-icon-btn"
-                              title="Remove user"
-                              aria-label={`Remove ${member.full_name}`}
-                              onClick={() => handleDeleteMember(member)}
-                            >
-                              <Trash2 size={15} />
                             </button>
                           </div>
                         ) : (
