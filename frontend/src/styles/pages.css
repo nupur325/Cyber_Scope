@@ -932,3 +932,97 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* SaaS Settings Shell */
+.settings-shell-grid {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.settings-nav-card {
+  background-color: #ffffff;
+  border: 1px solid #dee5f6;
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #3b4f78;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.settings-nav-btn:hover {
+  background-color: #f3f6fd;
+  color: #14213d;
+}
+
+.settings-nav-btn.active {
+  background-color: #e8f0ff;
+  color: #0b45a3;
+  font-weight: 600;
+}
+
+.settings-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.settings-section-card {
+  background-color: #ffffff;
+  border: 1px solid #dee5f6;
+  border-radius: 10px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-section-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: #14213d;
+}
+
+.settings-section-desc {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: #5c719c;
+}
+
+@media (max-width: 860px) {
+  .settings-shell-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-nav-card {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 8px;
+  }
+
+  .settings-nav-btn {
+    width: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+}
