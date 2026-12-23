@@ -25,6 +25,7 @@ function Header({ section = 'Monitor', title = 'Home', isMenuOpen = false, onMen
   const [unreadCount, setUnreadCount] = useState(INITIAL_NOTIFICATIONS.length);
   const actionsRef = useRef(null);
 
+  const isSuperAdmin = getUserRole(user) === 'super_admin';
   const displayName = user?.full_name || 'SOC Analyst';
   const displayEmail = user?.email || 'No active email';
   const roleLabel = formatRoleLabel(getUserRole(user));
@@ -86,40 +87,42 @@ function Header({ section = 'Monitor', title = 'Home', isMenuOpen = false, onMen
       </div>
 
       <div className="header-actions" ref={actionsRef}>
-        <div className="header-notif-wrap">
-          <button
-            type="button"
-            className="header-notif-btn"
-            onClick={() => {
-              setProfileOpen(false);
-              setNotificationsOpen((open) => !open);
-              setUnreadCount(0);
-            }}
-            aria-expanded={notificationsOpen}
-            aria-haspopup="dialog"
-            aria-label="View notifications"
-          >
-            <Bell size={18} aria-hidden="true" />
-            {unreadCount > 0 && <span className="header-notif-dot" aria-hidden="true" />}
-          </button>
+        {!isSuperAdmin && (
+          <div className="header-notif-wrap">
+            <button
+              type="button"
+              className="header-notif-btn"
+              onClick={() => {
+                setProfileOpen(false);
+                setNotificationsOpen((open) => !open);
+                setUnreadCount(0);
+              }}
+              aria-expanded={notificationsOpen}
+              aria-haspopup="dialog"
+              aria-label="View notifications"
+            >
+              <Bell size={18} aria-hidden="true" />
+              {unreadCount > 0 && <span className="header-notif-dot" aria-hidden="true" />}
+            </button>
 
-          {notificationsOpen && (
-            <div className="header-notif-dropdown" role="dialog" aria-label="Notifications">
-              <div className="header-notif-title">Notifications</div>
-              <div className="header-notif-list">
-                {INITIAL_NOTIFICATIONS.map((item) => (
-                  <div key={item.id} className="header-notif-item">
-                    <div className="header-notif-item-title">{item.title}</div>
-                    <div className="header-notif-item-desc">{item.detail}</div>
-                    <div className="header-notif-item-time">{item.time}</div>
-                  </div>
-                ))}
+            {notificationsOpen && (
+              <div className="header-notif-dropdown" role="dialog" aria-label="Notifications">
+                <div className="header-notif-title">Notifications</div>
+                <div className="header-notif-list">
+                  {INITIAL_NOTIFICATIONS.map((item) => (
+                    <div key={item.id} className="header-notif-item">
+                      <div className="header-notif-item-title">{item.title}</div>
+                      <div className="header-notif-item-desc">{item.detail}</div>
+                      <div className="header-notif-item-time">{item.time}</div>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
 
-        <span className="header-divider" aria-hidden="true" />
+        {!isSuperAdmin && <span className="header-divider" aria-hidden="true" />}
 
         <button
           type="button"

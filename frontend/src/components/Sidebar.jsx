@@ -18,12 +18,13 @@ import {
 import { getStoredUser, getUserRole, hasPermission } from '../utils/api';
 
 const NAV_ITEMS = [
-  { to: '/dashboard', label: 'Home', icon: Home, matchPaths: ['/dashboard'] },
+  { to: '/dashboard', label: 'Home', icon: Home, tenantOnly: true, matchPaths: ['/dashboard'] },
   {
     to: '/sources',
     label: 'Telemetry Sources',
     icon: Database,
     requiredPerm: 'view_logs',
+    tenantOnly: true,
     matchPaths: ['/sources'],
   },
   {
@@ -31,6 +32,7 @@ const NAV_ITEMS = [
     label: 'Data Ingestion',
     icon: CloudUpload,
     requiredPerm: 'view_logs',
+    tenantOnly: true,
     matchPaths: ['/telemetry', '/imports', '/google-drive-sync'],
   },
   {
@@ -38,6 +40,7 @@ const NAV_ITEMS = [
     label: 'Quality Analysis',
     icon: Activity,
     requiredPerm: 'view_logs',
+    tenantOnly: true,
     matchPaths: ['/analysis'],
   },
   {
@@ -45,6 +48,7 @@ const NAV_ITEMS = [
     label: 'Anomaly & Visibility',
     icon: AlertTriangle,
     requiredPerm: 'view_logs',
+    tenantOnly: true,
     matchPaths: ['/anomalies', '/visibility-gaps'],
   },
   {
@@ -52,6 +56,7 @@ const NAV_ITEMS = [
     label: 'Reports',
     icon: FileText,
     requiredPerm: 'view_logs',
+    tenantOnly: true,
     matchPaths: ['/reports'],
   },
   {
@@ -59,6 +64,7 @@ const NAV_ITEMS = [
     label: 'User Management',
     icon: Users,
     requiredPerm: 'admin_control',
+    tenantOnly: true,
     hasChevron: true,
     matchPaths: ['/users'],
   },
@@ -84,6 +90,9 @@ function Sidebar({ isOpen = false, onClose, onLogoutClick }) {
   const userRole = getUserRole(user);
   const visibleItems = NAV_ITEMS.filter((item) => {
     if (item.superAdminOnly && userRole !== 'super_admin') {
+      return false;
+    }
+    if (item.tenantOnly && userRole === 'super_admin') {
       return false;
     }
     return !item.requiredPerm || hasPermission(item.requiredPerm, user);
