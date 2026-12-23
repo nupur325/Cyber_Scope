@@ -143,7 +143,17 @@ function GuestOnlyRoute({ children }) {
   return <Navigate to={getLandingRoute(verification.verifiedRole)} replace />;
 }
 
+function TenantOnlyRoute({ children }) {
+  if (getUserRole() === 'super_admin') {
+    return <Navigate to="/org-admins" replace />;
+  }
+  return children;
+}
+
 function PermissionRoute({ requiredPerm, children }) {
+  if (getUserRole() === 'super_admin' && requiredPerm !== 'super_admin') {
+    return <Navigate to="/org-admins" replace />;
+  }
   if (!hasPermission(requiredPerm)) {
     return (
       <div className="figma-page">
@@ -216,7 +226,14 @@ function App() {
             </ProtectedRoute>
           }
         >
-          <Route path="/dashboard" element={<Dashboard />} />
+          <Route
+            path="/dashboard"
+            element={
+              <TenantOnlyRoute>
+                <Dashboard />
+              </TenantOnlyRoute>
+            }
+          />
           <Route
             path="/telemetry"
             element={
