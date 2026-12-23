@@ -22,8 +22,10 @@ from app.models.access import RefreshToken, UserAccess
 from app.models.user import User
 from app.rbac import (
     FULL_PERMISSIONS,
+    SUPER_ADMIN_PERMISSIONS,
     ensure_primary_super_admin,
     get_or_create_user_access,
+    is_parent_company_disabled,
     normalize_permissions,
     serialize_user_with_access,
 )
@@ -366,6 +368,7 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
     ensure_primary_super_admin(db)
     has_any_user = db.query(User).first() is not None
     assigned_role = "admin" if has_any_user else "super_admin"
+    initial_perms = SUPER_ADMIN_PERMISSIONS if assigned_role == "super_admin" else FULL_PERMISSIONS
 
     new_user = User(
         full_name=full_name,
@@ -380,7 +383,7 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
                 user_id=new_user.id,
                 role=assigned_role,
                 created_by_user_id=None,
-                permissions=json.dumps(FULL_PERMISSIONS),
+                permissions=json.dumps(initial_perms),
                 email_confirmed=True,
                 is_active=True,
             )
@@ -423,6 +426,12 @@ def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your account has been disabled by an administrator.",
+        )
+
+    if is_parent_company_disabled(access, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your company account has been disabled by the platform administrator.",
         )
 
     if not access.email_confirmed:
@@ -491,6 +500,14 @@ def refresh_session(payload: RefreshTokenRequest, db: Session = Depends(get_db))
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your account has been disabled by an administrator.",
+        )
+
+    if is_parent_company_disabled(access, db):
+        record.revoked_at = now
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your company account has been disabled by the platform administrator.",
         )
 
     if not access.email_confirmed:
@@ -817,6 +834,11 @@ def get_current_user(request: Request, db: Session = Depends(get_db)):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Account is disabled.",
+        )
+    if is_parent_company_disabled(access, db):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your company account has been disabled by the platform administrator.",
         )
 
     return {"user": serialize_user(user, db)}
