@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
+  Building2,
   CheckCircle2,
   Copy,
-  Database,
   Mail,
   Plus,
   Send,
   ShieldCheck,
+  Trash2,
   UserCheck,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -18,7 +19,7 @@ import {
   getUtf8ByteLength,
   isValidEmail,
 } from '../utils/api';
-import { AccountStatusPill, SetupStatusPills } from '../components/AccountStatusPills';
+import { AccountStatusPill } from '../components/AccountStatusPills';
 import '../styles/pages.css';
 
 function SuperAdmin() {
@@ -27,38 +28,48 @@ function SuperAdmin() {
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState({
     super_admins: 1,
+    companies: 0,
     admins: 0,
     employees: 0,
+    total_employees: 0,
+    total_users: 0,
+    active_companies: 0,
+    disabled_companies: 0,
     pending_confirmations: 0,
-    total_uploads: 0,
-    total_external_sources: 0,
   });
-  const [adminsTree, setAdminsTree] = useState([]);
-  const [directEmployees, setDirectEmployees] = useState([]);
+  const [companies, setCompanies] = useState([]);
   const [requireConfirm, setRequireConfirm] = useState(true);
   const [smtpInfo, setSmtpInfo] = useState({ configured: false, host: 'smtp.gmail.com', port: '587' });
 
   const [adminForm, setAdminForm] = useState({
+    company_name: '',
     full_name: '',
     email: '',
     password: '',
   });
   const [creatingAdmin, setCreatingAdmin] = useState(false);
   const [savingRule, setSavingRule] = useState(false);
+  const [busyActionId, setBusyActionId] = useState(null);
+
+  const [disableTarget, setDisableTarget] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
 
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [emailNotice, setEmailNotice] = useState(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
+  const applyOverviewData = (data) => {
+    if (data?.stats) setStats(data.stats);
+    setCompanies(Array.isArray(data?.companies) ? data.companies : []);
+    setRequireConfirm(Boolean(data?.require_admin_email_confirmation));
+    if (data?.smtp) setSmtpInfo(data.smtp);
+  };
+
   const refreshOverview = useCallback(async () => {
     try {
       const data = await apiRequest('/api/access/super-admin/overview', { auth: true });
-      if (data?.stats) setStats(data.stats);
-      setAdminsTree(Array.isArray(data?.admins_tree) ? data.admins_tree : []);
-      setDirectEmployees(Array.isArray(data?.direct_employees) ? data.direct_employees : []);
-      setRequireConfirm(Boolean(data?.require_admin_email_confirmation));
-      if (data?.smtp) setSmtpInfo(data.smtp);
+      applyOverviewData(data);
     } catch (err) {
       setError(err.message || 'Could not load Super Admin overview.');
     } finally {
@@ -73,11 +84,7 @@ function SuperAdmin() {
       try {
         const data = await apiRequest('/api/access/super-admin/overview', { auth: true });
         if (!ignore) {
-          if (data?.stats) setStats(data.stats);
-          setAdminsTree(Array.isArray(data?.admins_tree) ? data.admins_tree : []);
-          setDirectEmployees(Array.isArray(data?.direct_employees) ? data.direct_employees : []);
-          setRequireConfirm(Boolean(data?.require_admin_email_confirmation));
-          if (data?.smtp) setSmtpInfo(data.smtp);
+          applyOverviewData(data);
         }
       } catch (err) {
         if (!ignore) {
@@ -96,17 +103,37 @@ function SuperAdmin() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!disableTarget && !deleteTarget) {
+      return undefined;
+    }
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !busyActionId) {
+        setDisableTarget(null);
+        setDeleteTarget(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [disableTarget, deleteTarget, busyActionId]);
+
   const handleRegisterAdmin = async (e) => {
     e.preventDefault();
     setError('');
     setSuccess('');
 
+    const companyName = adminForm.company_name.trim();
     const fullName = adminForm.full_name.trim();
     const email = adminForm.email.trim();
     const password = adminForm.password;
 
-    if (!fullName || !email || !password) {
-      setError('Full name, Admin email, and initial password are required.');
+    if (!companyName || !fullName || !email || !password) {
+      setError('Company name, Admin personal name, email, and initial password are required.');
+      return;
+    }
+
+    if (companyName.length > 150) {
+      setError('Company name cannot exceed 150 characters.');
       return;
     }
 
@@ -131,21 +158,22 @@ function SuperAdmin() {
         method: 'POST',
         auth: true,
         body: {
+          company_name: companyName,
           full_name: fullName,
           email,
           password,
           role: 'admin',
         },
       });
-      setAdminForm({ full_name: '', email: '', password: '' });
-      setSuccess(data?.message || 'Admin registered successfully.');
+      setAdminForm({ company_name: '', full_name: '', email: '', password: '' });
+      setSuccess(data?.message || 'Company Admin registered successfully.');
       if (data?.email_status?.preview) {
         setEmailNotice(data.email_status);
         setCopiedLink(false);
       }
       await refreshOverview();
     } catch (err) {
-      setError(err.message || 'Failed to register Admin.');
+      setError(err.message || 'Failed to register company Admin.');
     } finally {
       setCreatingAdmin(false);
     }
@@ -176,27 +204,77 @@ function SuperAdmin() {
     }
   };
 
-  const handleToggleAccountStatus = async (userObj) => {
+  const handleEnableCompany = async (company) => {
     setError('');
     setSuccess('');
+    setBusyActionId(company.id);
     try {
-      await apiRequest(`/api/access/users/${userObj.id}`, {
+      const data = await apiRequest(`/api/access/users/${company.id}`, {
         method: 'PATCH',
         auth: true,
-        body: { is_active: !userObj.is_active },
+        body: { is_active: true },
       });
-      setSuccess(`${userObj.full_name} is now ${userObj.is_active ? 'disabled' : 'active'}.`);
+      setSuccess(data?.message || `${company.company_name} Admin account re-enabled.`);
       await refreshOverview();
     } catch (err) {
-      setError(err.message || 'Failed to update account status.');
+      setError(err.message || 'Failed to re-enable company Admin.');
+    } finally {
+      setBusyActionId(null);
     }
   };
 
-  const handleResendConfirmation = async (userObj) => {
+  const handleConfirmDisableCompany = async () => {
+    if (!disableTarget) return;
     setError('');
     setSuccess('');
+    setBusyActionId(disableTarget.id);
     try {
-      const data = await apiRequest(`/api/access/users/${userObj.id}/resend-confirmation`, {
+      const data = await apiRequest(`/api/access/users/${disableTarget.id}`, {
+        method: 'PATCH',
+        auth: true,
+        body: { is_active: false },
+      });
+      setSuccess(
+        data?.message ||
+          `${disableTarget.company_name} and all employees under it have been disabled.`,
+      );
+      setDisableTarget(null);
+      await refreshOverview();
+    } catch (err) {
+      setError(err.message || 'Failed to disable company.');
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleConfirmPermanentDelete = async () => {
+    if (!deleteTarget) return;
+    setError('');
+    setSuccess('');
+    setBusyActionId(deleteTarget.id);
+    try {
+      const data = await apiRequest(`/api/access/users/${deleteTarget.id}`, {
+        method: 'DELETE',
+        auth: true,
+      });
+      setSuccess(
+        data?.message || `${deleteTarget.company_name} has been permanently deleted.`,
+      );
+      setDeleteTarget(null);
+      await refreshOverview();
+    } catch (err) {
+      setError(err.message || 'Failed to permanently delete company.');
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleResendConfirmation = async (company) => {
+    setError('');
+    setSuccess('');
+    setBusyActionId(company.id);
+    try {
+      const data = await apiRequest(`/api/access/users/${company.id}/resend-confirmation`, {
         method: 'POST',
         auth: true,
       });
@@ -207,6 +285,8 @@ function SuperAdmin() {
       }
     } catch (err) {
       setError(err.message || 'Could not regenerate setup link.');
+    } finally {
+      setBusyActionId(null);
     }
   };
 
@@ -231,21 +311,21 @@ function SuperAdmin() {
             </span>
           </div>
           <p className="figma-page-subtitle">
-            Logged in as <strong>{currentUser?.email}</strong> — register Admin (end-user) accounts, control email confirmation rules, and inspect the full organization hierarchy.
+            Logged in as <strong>{currentUser?.email}</strong> — manage registered client companies and Admin accounts. Client telemetry data, reports, and individual employee details stay private inside each company workspace.
           </p>
         </div>
       </div>
 
-      {/* KPI Strip */}
+      {/* KPI Strip — tenant metadata only, no private telemetry counts */}
       <section className="quality-kpi-grid" aria-label="Super Admin platform summary">
         <div className="quality-kpi-card">
           <div className="quality-kpi-icon blue" aria-hidden="true">
-            <UserCheck size={24} />
+            <Building2 size={24} />
           </div>
           <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Registered Admins</span>
-            <span className="quality-kpi-value">{stats.admins}</span>
-            <span className="quality-kpi-trend">End-user workspace owners</span>
+            <span className="quality-kpi-label">Registered Companies</span>
+            <span className="quality-kpi-value">{stats.companies}</span>
+            <span className="quality-kpi-trend">Client Admin workspaces</span>
           </div>
         </div>
 
@@ -254,9 +334,22 @@ function SuperAdmin() {
             <Users size={24} />
           </div>
           <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Total Employees</span>
-            <span className="quality-kpi-value">{stats.employees}</span>
-            <span className="quality-kpi-trend">Under Admin authorizations</span>
+            <span className="quality-kpi-label">Total Company Users</span>
+            <span className="quality-kpi-value">{stats.total_users}</span>
+            <span className="quality-kpi-trend">
+              {stats.admins} admin{stats.admins === 1 ? '' : 's'} · {stats.total_employees} employee{stats.total_employees === 1 ? '' : 's'}
+            </span>
+          </div>
+        </div>
+
+        <div className="quality-kpi-card">
+          <div className="quality-kpi-icon green" aria-hidden="true">
+            <UserCheck size={24} />
+          </div>
+          <div className="quality-kpi-body">
+            <span className="quality-kpi-label">Active Companies</span>
+            <span className="quality-kpi-value">{stats.active_companies}</span>
+            <span className="quality-kpi-trend">{stats.disabled_companies} disabled</span>
           </div>
         </div>
 
@@ -267,18 +360,7 @@ function SuperAdmin() {
           <div className="quality-kpi-body">
             <span className="quality-kpi-label">Pending Confirmation</span>
             <span className="quality-kpi-value">{stats.pending_confirmations}</span>
-            <span className="quality-kpi-trend">Awaiting email verification</span>
-          </div>
-        </div>
-
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon green" aria-hidden="true">
-            <Database size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Platform Telemetry</span>
-            <span className="quality-kpi-value">{stats.total_uploads}</span>
-            <span className="quality-kpi-trend">{stats.total_external_sources} connected drives</span>
+            <span className="quality-kpi-trend">Admins awaiting email accept</span>
           </div>
         </div>
       </section>
@@ -360,27 +442,42 @@ function SuperAdmin() {
         </section>
       )}
 
-      {/* 2-Column Workspace: Add Admin + Global Settings */}
+      {/* 2-Column Workspace: Register Company + Global Rules */}
       <section className="super-admin-grid" aria-label="Super Admin provisioning and controls">
         <div className="figma-card" style={{ padding: '20px' }}>
           <div className="figma-card-title-wrap" style={{ marginBottom: '6px' }}>
-            <UserPlus size={20} color="#166bf1" aria-hidden="true" />
-            <h2 className="figma-card-title">Add New Admin (End-User)</h2>
+            <Building2 size={20} color="#166bf1" aria-hidden="true" />
+            <h2 className="figma-card-title">Register Client Company &amp; Admin</h2>
           </div>
           <p className="figma-page-subtitle" style={{ fontSize: '13.5px', marginBottom: '16px' }}>
-            Create an Admin workspace account. Admins can register employees and assign telemetry log permissions.
+            Onboard a new company by adding its Company Name and primary Admin account. The Admin manages their own employees and private telemetry data.
           </p>
 
           <form className="figma-modal-form" style={{ padding: 0 }} onSubmit={handleRegisterAdmin}>
             <div className="figma-form-field">
+              <label className="figma-form-label" htmlFor="sa-company-name">
+                Company Name
+              </label>
+              <input
+                id="sa-company-name"
+                type="text"
+                className="figma-form-input"
+                placeholder="e.g., Acme FinTech Pvt. Ltd."
+                maxLength={150}
+                value={adminForm.company_name}
+                onChange={(e) => setAdminForm({ ...adminForm, company_name: e.target.value })}
+              />
+            </div>
+
+            <div className="figma-form-field">
               <label className="figma-form-label" htmlFor="sa-admin-name">
-                Admin Full Name
+                Admin Full Name (Personal Name)
               </label>
               <input
                 id="sa-admin-name"
                 type="text"
                 className="figma-form-input"
-                placeholder="e.g., Security Team Admin"
+                placeholder="e.g., Priya Sharma"
                 value={adminForm.full_name}
                 onChange={(e) => setAdminForm({ ...adminForm, full_name: e.target.value })}
               />
@@ -394,7 +491,7 @@ function SuperAdmin() {
                 id="sa-admin-email"
                 type="email"
                 className="figma-form-input"
-                placeholder="admin@organization.com"
+                placeholder="admin@company.com"
                 value={adminForm.email}
                 onChange={(e) => setAdminForm({ ...adminForm, email: e.target.value })}
               />
@@ -421,7 +518,7 @@ function SuperAdmin() {
                 disabled={creatingAdmin}
               >
                 <Plus size={16} aria-hidden="true" />
-                <span>{creatingAdmin ? 'Registering Admin...' : 'Register Admin'}</span>
+                <span>{creatingAdmin ? 'Registering Company...' : 'Register Company Admin'}</span>
               </button>
             </div>
           </form>
@@ -430,7 +527,7 @@ function SuperAdmin() {
         <div className="figma-card" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div className="figma-card-title-wrap">
             <ShieldCheck size={20} color="#166bf1" aria-hidden="true" />
-            <h2 className="figma-card-title">Super Admin Security Rules</h2>
+            <h2 className="figma-card-title">Super Admin Governance Rules</h2>
           </div>
 
           <div className="settings-toggle-row">
@@ -439,7 +536,7 @@ function SuperAdmin() {
                 Require email confirmation when Super Admin adds Admin
               </div>
               <div className="settings-toggle-desc">
-                When ON, newly registered Admins start as Pending Email until their confirmation link is verified.
+                When ON, newly registered company Admins start as Pending Email until their confirmation link is verified.
               </div>
             </div>
 
@@ -478,177 +575,280 @@ function SuperAdmin() {
               border: '1px solid #e2e8f0',
               fontSize: '13px',
               color: '#475569',
-              lineHeight: 1.5,
+              lineHeight: 1.55,
             }}
           >
-            <strong>Hierarchy Flow:</strong> Super Admin creates Admins → Admins register Employees &amp; grant <em>Checking Logs</em>, <em>Changing Logs</em>, or <em>Admin Control</em> → Employees sign in on `/login`.
+            <strong>Tenant Privacy Isolation:</strong> Super Admin only sees registered companies, Admin contact details, and aggregate user counts. Client telemetry uploads, external Drive links, reports, and individual employee accounts are strictly blocked.
+            <br />
+            <strong>Disable vs. Delete:</strong> Disabling a company Admin also disables all employees under them and revokes active sessions (reversible). Permanent deletion removes the company, Admin, employees, and all company data irreversibly.
           </div>
         </div>
       </section>
 
-      {/* Organization Hierarchy Table */}
-      <section className="figma-card" aria-label="Organization hierarchy table">
+      {/* Registered Companies Table */}
+      <section className="figma-card" aria-label="Registered client companies table">
         <div className="figma-card-header">
           <div className="figma-card-title-wrap">
-            <Users size={19} color="#162a4b" aria-hidden="true" />
-            <h2 className="figma-card-title">Admins &amp; Employee Hierarchy ({adminsTree.length} Admins)</h2>
+            <Building2 size={19} color="#162a4b" aria-hidden="true" />
+            <h2 className="figma-card-title">Registered Companies ({companies.length})</h2>
           </div>
         </div>
 
         <div className="figma-table-wrap">
-          <table className="figma-table">
+          <table className="figma-table" style={{ minWidth: '640px' }}>
             <thead>
               <tr>
-                <th>Admin (End-User)</th>
-                <th>Assigned Employees &amp; Permissions</th>
-                <th>Setup Request</th>
-                <th>Account Status</th>
-                <th>Actions</th>
+                <th>Company</th>
+                <th>Users</th>
+                <th>Status</th>
+                <th style={{ textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={5} style={{ textAlign: 'center', color: '#5c719c', padding: '26px' }}>
-                    Loading organization hierarchy...
+                  <td colSpan={4} style={{ textAlign: 'center', color: '#5c719c', padding: '26px' }}>
+                    Loading registered companies...
                   </td>
                 </tr>
-              ) : adminsTree.length === 0 ? (
+              ) : companies.length === 0 ? (
                 <tr>
-                  <td colSpan={5} style={{ textAlign: 'center', color: '#5c719c', padding: '26px' }}>
-                    No Admin accounts registered yet. Use &ldquo;Add New Admin&rdquo; above to create one.
+                  <td colSpan={4} style={{ textAlign: 'center', color: '#5c719c', padding: '26px' }}>
+                    No client companies registered yet. Use &ldquo;Register Client Company &amp; Admin&rdquo; above to add one.
                   </td>
                 </tr>
               ) : (
-                adminsTree.map((admin) => (
-                  <tr key={admin.id}>
-                    <td>
-                      <div style={{ fontWeight: 600 }}>{admin.full_name}</div>
-                      <div style={{ fontSize: '12.5px', color: '#5c719c' }}>{admin.email}</div>
-                    </td>
-                    <td>
-                      {admin.employees.length === 0 ? (
-                        <span style={{ fontSize: '12.5px', color: '#64748b' }}>No employees registered yet</span>
-                      ) : (
-                        <div className="hierarchy-nested-list">
-                          {admin.employees.map((emp) => (
-                            <div key={emp.id} className="hierarchy-emp-chip">
-                              <span style={{ fontWeight: 600 }}>{emp.full_name}</span>
-                              <span style={{ color: '#64748b' }}>({emp.email})</span>
-                              <span
-                                className={`cs-pill ${
-                                  !emp.is_active
-                                    ? 'cs-pill-inactive'
-                                    : emp.email_confirmed
-                                      ? 'cs-pill-completed'
-                                      : 'cs-pill-medium'
-                                }`}
-                                style={{ padding: '2px 8px', fontSize: '11px' }}
-                              >
-                                {!emp.is_active ? 'Disabled' : emp.email_confirmed ? 'Confirmed' : 'Pending'}
-                              </span>
-                              <div className="perm-tags-wrap">
-                                {emp.permissions?.view_logs && <span className="perm-tag">Checking Logs</span>}
-                                {emp.permissions?.edit_logs && <span className="perm-tag">Changing Logs</span>}
-                                {emp.permissions?.admin_control && <span className="perm-tag">Admin Control</span>}
-                              </div>
-                            </div>
-                          ))}
+                companies.map((company) => {
+                  const statusParts = [];
+                  if (company.active_users > 0) statusParts.push(`${company.active_users} active`);
+                  if (company.pending_users > 0) statusParts.push(`${company.pending_users} pending`);
+                  if (company.disabled_users > 0) statusParts.push(`${company.disabled_users} disabled`);
+                  const breakdownText =
+                    company.total_employees > 0
+                      ? `${company.total_employees} employee${company.total_employees === 1 ? '' : 's'} · ${statusParts.join(', ')}`
+                      : `Admin only · ${statusParts.join(', ') || 'no active users'}`;
+
+                  return (
+                    <tr key={company.id}>
+                      <td>
+                        <div style={{ fontWeight: 700, color: '#14213d' }}>
+                          {company.company_name}
                         </div>
-                      )}
-                    </td>
-                    <td>
-                      <SetupStatusPills emailConfirmed={Boolean(admin.email_confirmed)} />
-                    </td>
-                    <td>
-                      <AccountStatusPill
-                        isActive={Boolean(admin.is_active)}
-                        emailConfirmed={Boolean(admin.email_confirmed)}
-                      />
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="table-icon-btn"
-                          title="Generate / Resend Confirmation Setup Link"
-                          aria-label={`Resend setup email for ${admin.full_name}`}
-                          onClick={() => handleResendConfirmation(admin)}
+                        <div style={{ fontSize: '12.5px', color: '#5c719c', marginTop: '2px' }}>
+                          {company.full_name} &middot; {company.email}
+                        </div>
+                      </td>
+
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <div style={{ fontWeight: 700, color: '#14213d' }}>
+                          {company.total_users} {company.total_users === 1 ? 'user' : 'users'}
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                          {breakdownText}
+                        </div>
+                      </td>
+
+                      <td>
+                        <AccountStatusPill
+                          isActive={Boolean(company.is_active)}
+                          emailConfirmed={Boolean(company.email_confirmed)}
+                        />
+                      </td>
+
+                      <td>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'flex-end',
+                            gap: '8px',
+                            whiteSpace: 'nowrap',
+                          }}
                         >
-                          <Send size={15} />
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-outline-soft"
-                          style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                          onClick={() => handleToggleAccountStatus(admin)}
-                        >
-                          {admin.is_active ? 'Disable' : 'Enable'}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                          {!company.email_confirmed && company.is_active && (
+                            <button
+                              type="button"
+                              className="btn-outline-soft"
+                              style={{
+                                height: '32px',
+                                padding: '0 10px',
+                                fontSize: '12.5px',
+                                color: '#1d4ed8',
+                                borderColor: '#bfdbfe',
+                                backgroundColor: '#eff6ff',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                              }}
+                              disabled={busyActionId === company.id}
+                              onClick={() => handleResendConfirmation(company)}
+                            >
+                              <Send size={13} aria-hidden="true" />
+                              <span>Resend Invite</span>
+                            </button>
+                          )}
+
+                          {company.is_active ? (
+                            <button
+                              type="button"
+                              className="btn-outline-soft"
+                              style={{ height: '32px', padding: '0 12px', fontSize: '12.5px' }}
+                              disabled={busyActionId === company.id}
+                              onClick={() => setDisableTarget(company)}
+                            >
+                              Disable
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-outline-soft"
+                              style={{
+                                height: '32px',
+                                padding: '0 12px',
+                                fontSize: '12.5px',
+                                color: '#047857',
+                                borderColor: '#a7f3d0',
+                                backgroundColor: '#ecfdf5',
+                              }}
+                              disabled={busyActionId === company.id}
+                              onClick={() => handleEnableCompany(company)}
+                            >
+                              Enable
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            className="btn-outline-soft"
+                            title="Permanently delete company, admin, employees, and data"
+                            style={{
+                              height: '32px',
+                              padding: '0 12px',
+                              fontSize: '12.5px',
+                              color: '#b91c1c',
+                              borderColor: '#fecaca',
+                              backgroundColor: '#fef2f2',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                            }}
+                            disabled={busyActionId === company.id}
+                            onClick={() => setDeleteTarget(company)}
+                          >
+                            <Trash2 size={13} aria-hidden="true" />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </section>
 
-      {directEmployees.length > 0 && (
-        <section className="figma-card" aria-label="Direct Super Admin Employees">
-          <div className="figma-card-header">
-            <h2 className="figma-card-title">Direct / Unassigned Employees ({directEmployees.length})</h2>
+      {/* Disable Company Confirmation Modal */}
+      {disableTarget && (
+        <div
+          className="confirm-modal-backdrop"
+          role="presentation"
+          onClick={() => {
+            if (!busyActionId) setDisableTarget(null);
+          }}
+        >
+          <div
+            className="confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="disable-company-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="confirm-modal-header">
+              <span className="confirm-modal-icon" aria-hidden="true">
+                <AlertTriangle size={20} />
+              </span>
+              <h2 id="disable-company-title" className="confirm-modal-title">
+                Disable Company Account?
+              </h2>
+            </div>
+
+            <p className="confirm-modal-desc">
+              Disabling <strong>{disableTarget.company_name}</strong> ({disableTarget.full_name}) will immediately revoke all active sessions and disable <strong>all {disableTarget.total_employees} employee account(s)</strong> under this company. You can re-enable the Admin account later.
+            </p>
+
+            <div className="confirm-modal-actions">
+              <button
+                type="button"
+                className="confirm-modal-cancel"
+                disabled={Boolean(busyActionId)}
+                onClick={() => setDisableTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="confirm-modal-confirm"
+                disabled={Boolean(busyActionId)}
+                onClick={handleConfirmDisableCompany}
+              >
+                {busyActionId === disableTarget.id ? 'Disabling...' : 'Disable Company'}
+              </button>
+            </div>
           </div>
-          <div className="figma-table-wrap">
-            <table className="figma-table">
-              <thead>
-                <tr>
-                  <th>Employee</th>
-                  <th>Email</th>
-                  <th>Authorizations</th>
-                  <th>Setup Request</th>
-                  <th>Account Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {directEmployees.map((emp) => (
-                  <tr key={emp.id}>
-                    <td style={{ fontWeight: 600 }}>{emp.full_name}</td>
-                    <td>{emp.email}</td>
-                    <td>
-                      <div className="perm-tags-wrap">
-                        {emp.permissions?.view_logs && <span className="perm-tag">Checking Logs</span>}
-                        {emp.permissions?.edit_logs && <span className="perm-tag">Changing Logs</span>}
-                        {emp.permissions?.admin_control && <span className="perm-tag">Admin Control</span>}
-                      </div>
-                    </td>
-                    <td>
-                      <SetupStatusPills emailConfirmed={Boolean(emp.email_confirmed)} />
-                    </td>
-                    <td>
-                      <AccountStatusPill
-                        isActive={Boolean(emp.is_active)}
-                        emailConfirmed={Boolean(emp.email_confirmed)}
-                      />
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn-outline-soft"
-                        style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                        onClick={() => handleToggleAccountStatus(emp)}
-                      >
-                        {emp.is_active ? 'Disable' : 'Enable'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        </div>
+      )}
+
+      {/* Permanent Delete Confirmation Modal */}
+      {deleteTarget && (
+        <div
+          className="confirm-modal-backdrop"
+          role="presentation"
+          onClick={() => {
+            if (!busyActionId) setDeleteTarget(null);
+          }}
+        >
+          <div
+            className="confirm-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-company-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="confirm-modal-header">
+              <span className="confirm-modal-icon" aria-hidden="true">
+                <Trash2 size={20} />
+              </span>
+              <h2 id="delete-company-title" className="confirm-modal-title">
+                Permanently Delete Company?
+              </h2>
+            </div>
+
+            <p className="confirm-modal-desc">
+              This action <strong>cannot be undone</strong>. Deleting <strong>{deleteTarget.company_name}</strong> ({deleteTarget.full_name}) will permanently remove the Admin account, <strong>all {deleteTarget.total_employees} employee account(s)</strong>, and every telemetry upload, external source, session, and report belonging to this company.
+            </p>
+
+            <div className="confirm-modal-actions">
+              <button
+                type="button"
+                className="confirm-modal-cancel"
+                disabled={Boolean(busyActionId)}
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="confirm-modal-confirm"
+                disabled={Boolean(busyActionId)}
+                onClick={handleConfirmPermanentDelete}
+              >
+                {busyActionId === deleteTarget.id ? 'Deleting...' : 'Delete Permanently'}
+              </button>
+            </div>
           </div>
-        </section>
+        </div>
       )}
     </div>
   );
