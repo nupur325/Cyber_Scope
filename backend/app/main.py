@@ -11,7 +11,7 @@ from sqlalchemy import text
 
 from app.access import router as access_router
 from app.auth import decode_access_token, router as auth_router
-from app.database import Base, SessionLocal, engine
+from app.database import Base, SessionLocal, engine, ensure_schema_migrations
 from app.ingestion import router as ingestion_router, run_due_automated_syncs
 from app.models import (  # noqa: F401 - ensures all tables are registered
     ExternalDriveSource,
@@ -32,6 +32,7 @@ load_dotenv()
 
 # Non-destructive: creates missing tables only, never drops or alters existing tables
 Base.metadata.create_all(bind=engine)
+ensure_schema_migrations()
 
 
 async def _automated_drive_sync_loop():

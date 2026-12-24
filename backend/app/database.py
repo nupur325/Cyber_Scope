@@ -2,7 +2,7 @@ import importlib.util
 import logging
 import os
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 logger = logging.getLogger(__name__)
@@ -61,3 +61,22 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def ensure_schema_migrations() -> None:
+    """Safely apply idempotent additive column migrations on existing databases."""
+    with engine.begin() as conn:
+        if engine.dialect.name == "sqlite":
+            cols = {
+                row[1]
+                for row in conn.execute(text("PRAGMA table_info(cs_user_access)")).fetchall()
+            }
+            if cols and "company_name" not in cols:
+                conn.execute(text("ALTER TABLE cs_user_access ADD COLUMN company_name VARCHAR(150)"))
+        else:
+            conn.execute(
+                text(
+                    "ALTER TABLE cs_user_access "
+                    "ADD COLUMN IF NOT EXISTS company_name VARCHAR(150)"
+                )
+            )
