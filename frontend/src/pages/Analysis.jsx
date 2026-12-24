@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
+  Activity,
   AlertTriangle,
-  ArrowRight,
   BarChart2,
   Calendar,
   CheckCircle2,
-  Clock,
+  CloudUpload,
   FileText,
-  MoreVertical,
-  TrendingUp,
 } from 'lucide-react';
 import {
   Bar,
@@ -24,105 +23,12 @@ import {
 import { apiRequest } from '../utils/api';
 import '../styles/pages.css';
 
-const QUALITY_DATA_BY_RANGE = {
-  '24h': {
-    totalRecords: '8,420',
-    recordsDelta: '↑ 6%',
-    completeness: '99.1%',
-    completenessDelta: '↑ 0.4%',
-    issuesCount: 4,
-    issuesDelta: '↓ 18%',
-    lastAnalysis: 'Nov 20, 2025 • 10:45 AM',
-    completePct: 99.1,
-    missingPct: 0.6,
-    invalidPct: 0.3,
-    issuesByType: [
-      { name: 'Missing Fields', count: 2, color: '#0863e4' },
-      { name: 'Invalid Timestamps', count: 1, color: '#579dfa' },
-      { name: 'Duplicate Records', count: 1, color: '#9679f4' },
-    ],
-  },
-  '7d': {
-    totalRecords: '48,320',
-    recordsDelta: '↑ 12%',
-    completeness: '98.5%',
-    completenessDelta: '↑ 0.2%',
-    issuesCount: 12,
-    issuesDelta: '↓ 25%',
-    lastAnalysis: 'Nov 20, 2025 • 10:45 AM',
-    completePct: 98.5,
-    missingPct: 1.0,
-    invalidPct: 0.5,
-    issuesByType: [
-      { name: 'Missing Fields', count: 8, color: '#0863e4' },
-      { name: 'Invalid Timestamps', count: 3, color: '#579dfa' },
-      { name: 'Duplicate Records', count: 1, color: '#9679f4' },
-    ],
-  },
-  '30d': {
-    totalRecords: '194,850',
-    recordsDelta: '↑ 19%',
-    completeness: '97.9%',
-    completenessDelta: '↑ 0.7%',
-    issuesCount: 31,
-    issuesDelta: '↓ 14%',
-    lastAnalysis: 'Nov 20, 2025 • 10:45 AM',
-    completePct: 97.9,
-    missingPct: 1.4,
-    invalidPct: 0.7,
-    issuesByType: [
-      { name: 'Missing Fields', count: 19, color: '#0863e4' },
-      { name: 'Invalid Timestamps', count: 8, color: '#579dfa' },
-      { name: 'Duplicate Records', count: 4, color: '#9679f4' },
-    ],
-  },
-};
-
-const INITIAL_ISSUES = [
-  {
-    id: 1,
-    issueType: 'Missing Fields',
-    affectedSource: 'Windows Server',
-    details: "2.1% of records missing 'event_id'",
-    severity: 'High',
-    detectedAt: 'Nov 20, 2025 • 09:12 AM',
-    status: 'Open',
-  },
-  {
-    id: 2,
-    issueType: 'Invalid Timestamps',
-    affectedSource: 'Firewall Logs',
-    details: 'Timestamps earlier than system start time',
-    severity: 'Medium',
-    detectedAt: 'Nov 20, 2025 • 08:50 AM',
-    status: 'Open',
-  },
-  {
-    id: 3,
-    issueType: 'Duplicate Records',
-    affectedSource: 'Auth Server',
-    details: '3 duplicate entries found',
-    severity: 'Low',
-    detectedAt: 'Nov 20, 2025 • 08:30 AM',
-    status: 'Resolved',
-  },
-  {
-    id: 4,
-    issueType: 'Missing Fields',
-    affectedSource: 'Endpoint Telemetry',
-    details: "1.4% of rows missing 'host' identifier",
-    severity: 'Medium',
-    detectedAt: 'Nov 19, 2025 • 04:20 PM',
-    status: 'Open',
-  },
-];
-
 function QualityDonutChart({ completePct, missingPct, invalidPct }) {
   const radius = 66;
   const circumference = 2 * Math.PI * radius;
-  const completeLen = (completePct / 100) * circumference;
-  const missingLen = (missingPct / 100) * circumference;
-  const invalidLen = (invalidPct / 100) * circumference;
+  const completeLen = (Math.max(0, completePct) / 100) * circumference;
+  const missingLen = (Math.max(0, missingPct) / 100) * circumference;
+  const invalidLen = (Math.max(0, invalidPct) / 100) * circumference;
 
   return (
     <div className="quality-donut-wrap">
@@ -164,99 +70,118 @@ function QualityDonutChart({ completePct, missingPct, invalidPct }) {
       <div className="quality-donut-center">
         <span className="quality-donut-pct">{completePct}%</span>
         <span className="quality-donut-sub">
-          Overall
+          Complete
           <br />
-          Quality
+          Data
         </span>
       </div>
     </div>
   );
 }
 
+function getBannerTone(overview) {
+  if (!overview?.has_data) return '';
+  if (overview.stats?.critical_issues > 0) return 'critical';
+  if (overview.stats?.open_issues > 0) return 'warning';
+  return 'healthy';
+}
+
+function getSeverityPillClass(severity) {
+  if (severity === 'Critical') return 'cs-pill-critical';
+  if (severity === 'High') return 'cs-pill-high';
+  if (severity === 'Medium') return 'cs-pill-medium';
+  return 'cs-pill-low';
+}
+
 function Analysis() {
+  const navigate = useNavigate();
   const [dateRange, setDateRange] = useState('7d');
-  const [issues, setIssues] = useState(INITIAL_ISSUES);
-  const [showAllIssues, setShowAllIssues] = useState(false);
-  const [openMenuId, setOpenMenuId] = useState(null);
+  const [overview, setOverview] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [showAll, setShowAll] = useState(false);
+  const [updatingId, setUpdatingId] = useState(null);
+
+  const loadOverview = useCallback(async (rangeVal) => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await apiRequest(`/api/analysis/overview?range=${encodeURIComponent(rangeVal)}`, {
+        auth: true,
+      });
+      setOverview(data);
+    } catch (err) {
+      setError(err.message || 'Could not load quality analysis.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     let ignore = false;
-
-    async function loadUploadedIssues() {
-      try {
-        const data = await apiRequest('/api/ingestion/history', { auth: true });
-        const uploads = Array.isArray(data?.uploads) ? data.uploads : [];
-        const dynamicIssues = [];
-
-        uploads.forEach((upload) => {
-          const summary = upload.validation_summary || {};
-          if (summary.invalid_timestamps > 0) {
-            dynamicIssues.push({
-              id: `ts-${upload.id}`,
-              issueType: 'Invalid Timestamps',
-              affectedSource: upload.file_name,
-              details: `${summary.invalid_timestamps} row(s) with invalid timestamps`,
-              severity: summary.invalid_timestamps > 2 ? 'High' : 'Medium',
-              detectedAt: 'From recent upload',
-              status: 'Open',
-            });
-          }
-          const missingCols = Object.keys(summary.missing_fields || {});
-          if (missingCols.length > 0) {
-            dynamicIssues.push({
-              id: `mf-${upload.id}`,
-              issueType: 'Missing Fields',
-              affectedSource: upload.file_name,
-              details: `Missing values in: ${missingCols.slice(0, 3).join(', ')}`,
-              severity: 'Medium',
-              detectedAt: 'From recent upload',
-              status: 'Open',
-            });
-          }
-        });
-
-        if (!ignore && dynamicIssues.length > 0) {
-          setIssues([...dynamicIssues, ...INITIAL_ISSUES]);
-        }
-      } catch {
-        // Keep baseline issues if backend history is unavailable
-      }
-    }
-
-    loadUploadedIssues();
-    const closeMenu = () => setOpenMenuId(null);
-    window.addEventListener('click', closeMenu);
+    apiRequest(`/api/analysis/overview?range=${encodeURIComponent(dateRange)}`, { auth: true })
+      .then((data) => {
+        if (!ignore) setOverview(data);
+      })
+      .catch((err) => {
+        if (!ignore) setError(err.message || 'Could not load quality analysis.');
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
     return () => {
       ignore = true;
-      window.removeEventListener('click', closeMenu);
     };
-  }, []);
+  }, [dateRange]);
 
-  const currentRange = QUALITY_DATA_BY_RANGE[dateRange] || QUALITY_DATA_BY_RANGE['7d'];
-
-  const visibleIssues = useMemo(
-    () => (showAllIssues ? issues : issues.slice(0, 3)),
-    [issues, showAllIssues],
-  );
-
-  const handleToggleIssueStatus = (issueId) => {
-    setIssues((prev) =>
-      prev.map((item) =>
-        item.id === issueId
-          ? { ...item, status: item.status === 'Open' ? 'Resolved' : 'Open' }
-          : item,
-      ),
-    );
-    setOpenMenuId(null);
+  const handleToggleIssue = async (finding) => {
+    const nextStatus = finding.status === 'Open' ? 'Resolved' : 'Open';
+    setUpdatingId(finding.id);
+    setError('');
+    try {
+      await apiRequest(`/api/analysis/findings/${finding.id}`, {
+        method: 'PATCH',
+        auth: true,
+        body: { status: nextStatus },
+      });
+      await loadOverview(dateRange);
+    } catch (err) {
+      setError(err.message || 'Could not update issue status.');
+    } finally {
+      setUpdatingId(null);
+    }
   };
+
+  const stats = overview?.stats || {
+    total_records: 0,
+    total_uploads: 0,
+    completeness_pct: 0,
+    rejected_records: 0,
+    open_issues: 0,
+    critical_issues: 0,
+  };
+  const breakdown = overview?.quality_breakdown || {
+    complete_pct: 0,
+    missing_pct: 0,
+    invalid_pct: 0,
+  };
+  const issuesByType = Array.isArray(overview?.issues_by_type) ? overview.issues_by_type : [];
+  const allFindings = useMemo(
+    () => (Array.isArray(overview?.findings) ? overview.findings : []),
+    [overview],
+  );
+  const visibleFindings = useMemo(
+    () => (showAll ? allFindings : allFindings.slice(0, 6)),
+    [allFindings, showAll],
+  );
 
   return (
     <div className="figma-page">
       <div className="figma-page-header">
         <div className="figma-page-heading-group">
-          <h1 className="figma-page-title">Data Quality Analysis</h1>
+          <h1 className="figma-page-title">Quality Analysis</h1>
           <p className="figma-page-subtitle">
-            Review the quality of your telemetry data and address any issues.
+            See how clean and complete your uploaded security logs are in plain English.
           </p>
         </div>
 
@@ -274,239 +199,278 @@ function Analysis() {
         </label>
       </div>
 
-      {/* 4 KPI Cards (Figma 125:5) */}
-      <section className="quality-kpi-grid" aria-label="Quality summary metrics">
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon blue" aria-hidden="true">
-            <FileText size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Total Records</span>
-            <span className="quality-kpi-value">{currentRange.totalRecords}</span>
-            <span className="quality-kpi-trend">
-              <strong>{currentRange.recordsDelta}</strong> vs previous period
-            </span>
-          </div>
+      {error && (
+        <div className="figma-alert-error" role="alert">
+          {error}
         </div>
+      )}
 
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon green" aria-hidden="true">
-            <CheckCircle2 size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Data Completeness</span>
-            <span className="quality-kpi-value">{currentRange.completeness}</span>
-            <span className="quality-kpi-trend">
-              <strong>{currentRange.completenessDelta}</strong> vs previous period
-            </span>
-          </div>
-        </div>
-
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon amber" aria-hidden="true">
-            <AlertTriangle size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Quality Issues</span>
-            <span className="quality-kpi-value">{currentRange.issuesCount}</span>
-            <span className="quality-kpi-trend">
-              <strong>{currentRange.issuesDelta}</strong> vs previous period
-            </span>
-          </div>
-        </div>
-
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon purple" aria-hidden="true">
-            <Clock size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Last Analysis</span>
-            <span className="quality-kpi-date">{currentRange.lastAnalysis}</span>
-            <div style={{ marginTop: '6px' }}>
-              <span className="cs-pill cs-pill-completed">
-                <span className="cs-pill-dot" />
-                Completed
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Quality Overview Donut + Issues by Type Bar Chart */}
-      <section className="quality-charts-grid" aria-label="Quality breakdown charts">
-        <div className="quality-chart-card">
-          <div className="figma-card-title-wrap">
-            <BarChart2 size={20} color="#162a4b" aria-hidden="true" />
-            <h2 className="figma-card-title">Quality Overview</h2>
-          </div>
-
-          <div className="quality-donut-row">
-            <QualityDonutChart
-              completePct={currentRange.completePct}
-              missingPct={currentRange.missingPct}
-              invalidPct={currentRange.invalidPct}
-            />
-
-            <div className="quality-legend">
-              <div className="quality-legend-item">
-                <span className="quality-legend-left">
-                  <span className="quality-legend-swatch" style={{ backgroundColor: '#166bf1' }} />
-                  <span>Complete Records</span>
-                </span>
-                <strong>{currentRange.completePct}%</strong>
-              </div>
-              <div className="quality-legend-item">
-                <span className="quality-legend-left">
-                  <span className="quality-legend-swatch" style={{ backgroundColor: '#8cb8fb' }} />
-                  <span>Missing Fields</span>
-                </span>
-                <strong>{currentRange.missingPct.toFixed(1)}%</strong>
-              </div>
-              <div className="quality-legend-item">
-                <span className="quality-legend-left">
-                  <span className="quality-legend-swatch" style={{ backgroundColor: '#c4b5fd' }} />
-                  <span>Invalid Data</span>
-                </span>
-                <strong>{currentRange.invalidPct.toFixed(1)}%</strong>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="quality-chart-card">
-          <div className="figma-card-title-wrap">
-            <TrendingUp size={20} color="#162a4b" aria-hidden="true" />
-            <h2 className="figma-card-title">Issues by Type</h2>
-          </div>
-
-          <div className="quality-bar-chart-wrap">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={currentRange.issuesByType}
-                margin={{ top: 24, right: 16, left: -12, bottom: 4 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#dee5f6" />
-                <XAxis
-                  dataKey="name"
-                  tick={{ fill: '#0d173b', fontSize: 13 }}
-                  axisLine={{ stroke: '#dee5f6' }}
-                  tickLine={false}
-                />
-                <YAxis
-                  allowDecimals={false}
-                  tick={{ fill: '#0d173b', fontSize: 13 }}
-                  axisLine={{ stroke: '#dee5f6' }}
-                  tickLine={false}
-                />
-                <Tooltip
-                  cursor={{ fill: '#f3f6fd' }}
-                  contentStyle={{
-                    borderRadius: '8px',
-                    border: '1px solid #dee5f6',
-                    fontSize: '13px',
-                  }}
-                />
-                <Bar dataKey="count" radius={[4, 4, 0, 0]} maxBarSize={96}>
-                  {currentRange.issuesByType.map((entry) => (
-                    <Cell key={entry.name} fill={entry.color} />
-                  ))}
-                  <LabelList
-                    dataKey="count"
-                    position="top"
-                    style={{ fill: '#0d173b', fontWeight: 700, fontSize: 14 }}
-                  />
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      </section>
-
-      {/* Detected Issues Table */}
-      <section className="figma-card" aria-label="Detected Issues">
-        <div className="figma-card-header">
-          <div className="figma-card-title-wrap">
-            <AlertTriangle size={20} color="#162a4b" aria-hidden="true" />
-            <h2 className="figma-card-title">Detected Issues</h2>
-          </div>
-
+      {!loading && overview && !overview.has_data ? (
+        <section className="simple-empty-state">
+          <CloudUpload size={36} color="#166bf1" aria-hidden="true" />
+          <h2>No log files to analyze yet</h2>
+          <p>
+            Upload a CSV or JSON telemetry file in Data Ingestion to automatically check for blank fields, repeated rows, and bad dates.
+          </p>
           <button
             type="button"
-            className="figma-card-action-link"
-            onClick={() => setShowAllIssues((prev) => !prev)}
+            className="btn-navy-primary"
+            onClick={() => navigate('/telemetry')}
           >
-            <span>{showAllIssues ? 'Show Top 3 Issues' : 'View All Issues'}</span>
-            <ArrowRight size={15} aria-hidden="true" />
+            <CloudUpload size={16} aria-hidden="true" />
+            <span>Upload Telemetry File</span>
           </button>
-        </div>
+        </section>
+      ) : (
+        <>
+          {overview?.takeaway && (
+            <div className={`health-takeaway-banner ${getBannerTone(overview)}`} role="status">
+              <span>{overview.takeaway}</span>
+              {overview.health_score != null && (
+                <strong>
+                  Health Score: {overview.health_score}/100 ({overview.health_label})
+                </strong>
+              )}
+            </div>
+          )}
 
-        <div className="figma-table-wrap">
-          <table className="figma-table">
-            <thead>
-              <tr>
-                <th>Issue Type</th>
-                <th>Affected Source</th>
-                <th>Details</th>
-                <th>Severity</th>
-                <th>Detected At</th>
-                <th>Status</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleIssues.map((issue) => (
-                <tr key={issue.id}>
-                  <td style={{ fontWeight: 600 }}>{issue.issueType}</td>
-                  <td>{issue.affectedSource}</td>
-                  <td>{issue.details}</td>
-                  <td>
-                    <span className={`cs-pill cs-pill-${issue.severity.toLowerCase()}`}>
-                      <span className="cs-pill-dot" />
-                      {issue.severity}
-                    </span>
-                  </td>
-                  <td>{issue.detectedAt}</td>
-                  <td>
-                    <span className={`cs-pill cs-pill-${issue.status.toLowerCase()}`}>
-                      <span className="cs-pill-dot" />
-                      {issue.status}
-                    </span>
-                  </td>
-                  <td>
-                    <div className="action-menu-wrap" onClick={(e) => e.stopPropagation()}>
-                      <button
-                        type="button"
-                        className="table-icon-btn"
-                        aria-label={`Actions for ${issue.issueType}`}
-                        onClick={() =>
-                          setOpenMenuId(openMenuId === issue.id ? null : issue.id)
-                        }
-                      >
-                        <MoreVertical size={17} />
-                      </button>
+          <section className="quality-kpi-grid" aria-label="Quality summary metrics">
+            <div className="quality-kpi-card">
+              <div className="quality-kpi-icon blue" aria-hidden="true">
+                <FileText size={22} />
+              </div>
+              <div className="quality-kpi-body">
+                <span className="quality-kpi-label">Total Logs Checked</span>
+                <span className="quality-kpi-value">
+                  {loading ? '—' : Number(stats.total_records).toLocaleString()}
+                </span>
+                <span className="quality-kpi-trend">
+                  From {stats.total_uploads} uploaded file{stats.total_uploads === 1 ? '' : 's'}
+                </span>
+              </div>
+            </div>
 
-                      {openMenuId === issue.id && (
-                        <div className="action-menu-dropdown" role="menu">
+            <div className="quality-kpi-card">
+              <div className="quality-kpi-icon green" aria-hidden="true">
+                <CheckCircle2 size={22} />
+              </div>
+              <div className="quality-kpi-body">
+                <span className="quality-kpi-label">Complete Data</span>
+                <span className="quality-kpi-value">
+                  {loading ? '—' : `${stats.completeness_pct}%`}
+                </span>
+                <span className="quality-kpi-trend">
+                  {Number(stats.rejected_records).toLocaleString()} rows skipped
+                </span>
+              </div>
+            </div>
+
+            <div className="quality-kpi-card">
+              <div
+                className={`quality-kpi-icon ${stats.critical_issues > 0 ? 'red' : 'amber'}`}
+                aria-hidden="true"
+              >
+                <AlertTriangle size={22} />
+              </div>
+              <div className="quality-kpi-body">
+                <span className="quality-kpi-label">Open Issues</span>
+                <span className="quality-kpi-value">{loading ? '—' : stats.open_issues}</span>
+                <span className="quality-kpi-trend">
+                  {stats.critical_issues > 0 ? (
+                    <>
+                      <strong className="trend-danger">{stats.critical_issues} urgent</strong> need review
+                    </>
+                  ) : (
+                    'No urgent issues'
+                  )}
+                </span>
+              </div>
+            </div>
+
+            <div className="quality-kpi-card">
+              <div className="quality-kpi-icon purple" aria-hidden="true">
+                <Activity size={22} />
+              </div>
+              <div className="quality-kpi-body">
+                <span className="quality-kpi-label">Health Score</span>
+                <span className="quality-kpi-value">
+                  {loading || overview?.health_score == null ? '—' : `${overview.health_score}`}
+                </span>
+                <span className="quality-kpi-trend">{overview?.health_label || 'Calculating...'}</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="quality-charts-grid" aria-label="Data quality visualizations">
+            <div className="quality-chart-card">
+              <div className="figma-card-title-wrap">
+                <CheckCircle2 size={18} color="#166bf1" aria-hidden="true" />
+                <h2 className="figma-card-title">How Complete Is Your Data?</h2>
+              </div>
+
+              <div className="quality-donut-row" style={{ marginTop: '14px' }}>
+                <QualityDonutChart
+                  completePct={breakdown.complete_pct}
+                  missingPct={breakdown.missing_pct}
+                  invalidPct={breakdown.invalid_pct}
+                />
+
+                <div className="quality-legend-list">
+                  <div className="quality-legend-item">
+                    <span className="quality-legend-swatch" style={{ backgroundColor: '#166bf1' }} />
+                    <span>Complete &amp; valid ({breakdown.complete_pct}%)</span>
+                  </div>
+                  <div className="quality-legend-item">
+                    <span className="quality-legend-swatch" style={{ backgroundColor: '#8cb8fb' }} />
+                    <span>Blank fields ({breakdown.missing_pct}%)</span>
+                  </div>
+                  <div className="quality-legend-item">
+                    <span className="quality-legend-swatch" style={{ backgroundColor: '#c4b5fd' }} />
+                    <span>Bad date/time ({breakdown.invalid_pct}%)</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="quality-chart-card">
+              <div className="figma-card-title-wrap">
+                <BarChart2 size={18} color="#166bf1" aria-hidden="true" />
+                <h2 className="figma-card-title">Open Issues by Type</h2>
+              </div>
+
+              {issuesByType.length === 0 ? (
+                <div
+                  style={{
+                    flex: 1,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: '#065f46',
+                    fontSize: '14px',
+                    padding: '28px 16px',
+                  }}
+                >
+                  No open issues found — your uploaded logs look clean.
+                </div>
+              ) : (
+                <div style={{ width: '100%', height: '220px', marginTop: '12px' }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={issuesByType}
+                      margin={{ top: 20, right: 16, left: -12, bottom: 4 }}
+                    >
+                      <CartesianGrid vertical={false} stroke="#e6ecf8" />
+                      <XAxis
+                        dataKey="name"
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: '#334155', fontSize: 12 }}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        axisLine={false}
+                        tickLine={false}
+                        tick={{ fill: '#64748b', fontSize: 12 }}
+                      />
+                      <Tooltip />
+                      <Bar dataKey="count" radius={[6, 6, 0, 0]} maxBarSize={52}>
+                        {issuesByType.map((entry) => (
+                          <Cell key={entry.name} fill={entry.color} />
+                        ))}
+                        <LabelList dataKey="count" position="top" fill="#0f172a" fontSize={12} />
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          </section>
+
+          <section className="figma-card" aria-label="Quality issues table">
+            <div className="figma-card-header">
+              <div className="figma-card-title-wrap">
+                <AlertTriangle size={18} color="#162a4b" aria-hidden="true" />
+                <h2 className="figma-card-title">Issues Found ({allFindings.length})</h2>
+              </div>
+
+              {allFindings.length > 6 && (
+                <button
+                  type="button"
+                  className="figma-card-action-link"
+                  onClick={() => setShowAll((prev) => !prev)}
+                >
+                  {showAll ? 'Show Less' : `View All (${allFindings.length})`}
+                </button>
+              )}
+            </div>
+
+            <div className="figma-table-wrap">
+              <table className="figma-table">
+                <thead>
+                  <tr>
+                    <th>Problem</th>
+                    <th>Source / File</th>
+                    <th>What to Check</th>
+                    <th>Severity</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleFindings.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} style={{ textAlign: 'center', color: '#64748b', padding: '24px' }}>
+                        No quality issues detected in your uploaded files.
+                      </td>
+                    </tr>
+                  ) : (
+                    visibleFindings.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <div style={{ fontWeight: 600, color: '#0f172a' }}>{item.title}</div>
+                          <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                            {item.category}
+                          </div>
+                        </td>
+                        <td>{item.source_name}</td>
+                        <td style={{ maxWidth: '340px', fontSize: '13px', color: '#334155' }}>
+                          {item.recommendation}
+                        </td>
+                        <td>
+                          <span className={`cs-pill ${getSeverityPillClass(item.severity)}`}>
+                            <span className="cs-pill-dot" aria-hidden="true" />
+                            {item.severity}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`cs-pill ${
+                              item.status === 'Resolved' ? 'cs-pill-resolved' : 'cs-pill-open'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                           <button
                             type="button"
-                            className="action-menu-item"
-                            onClick={() => handleToggleIssueStatus(issue.id)}
+                            className="btn-outline-soft"
+                            style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                            disabled={updatingId === item.id}
+                            onClick={() => handleToggleIssue(item)}
                           >
-                            <CheckCircle2 size={15} aria-hidden="true" />
-                            <span>
-                              {issue.status === 'Open' ? 'Mark Resolved' : 'Reopen Issue'}
-                            </span>
+                            {item.status === 'Open' ? 'Mark Resolved' : 'Reopen'}
                           </button>
-                        </div>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }

@@ -335,20 +335,27 @@
   background-color: #fcfcff;
   border: 1px solid #dee5f6;
   border-radius: 10px;
-  padding: 18px 16px;
+  padding: 16px 14px;
   display: flex;
   align-items: flex-start;
-  gap: 14px;
+  gap: 12px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .quality-kpi-icon {
-  width: 52px;
-  height: 52px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.quality-kpi-icon.red {
+  background-color: #fee2e2;
+  color: #dc2626;
 }
 
 .quality-kpi-icon.blue {
@@ -407,6 +414,77 @@
 .quality-kpi-trend strong {
   color: #00a657;
   font-weight: 600;
+}
+
+.quality-kpi-trend strong.trend-danger,
+.trend-danger {
+  color: #c93a3a;
+  font-weight: 700;
+}
+
+.quality-kpi-trend strong.trend-warn,
+.trend-warn {
+  color: #c2410c;
+  font-weight: 600;
+}
+
+.health-takeaway-banner {
+  padding: 13px 16px;
+  border-radius: 10px;
+  border: 1px solid #d5e2f5;
+  background-color: #f4f8ff;
+  color: #16305c;
+  font-size: 14px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.health-takeaway-banner.healthy {
+  background-color: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #065f46;
+}
+
+.health-takeaway-banner.warning {
+  background-color: #fffbeb;
+  border-color: #fde68a;
+  color: #92400e;
+}
+
+.health-takeaway-banner.critical {
+  background-color: #fef2f2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.simple-empty-state {
+  background-color: #fcfdff;
+  border: 1px dashed #cbd5e1;
+  border-radius: 12px;
+  padding: 40px 24px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.simple-empty-state h2 {
+  margin: 0;
+  font-size: 19px;
+  color: #0f172a;
+}
+
+.simple-empty-state p {
+  margin: 0;
+  max-width: 480px;
+  color: #475569;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 /* Charts Row */
