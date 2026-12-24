@@ -102,7 +102,11 @@ export function formatRoleLabel(role) {
 export function hasPermission(permKey, user = getStoredUser()) {
   if (!user) return false;
   const role = getUserRole(user);
-  if (role === 'super_admin' || role === 'admin') {
+  if (role === 'super_admin') {
+    // Product owner has platform governance only — never client company private telemetry/reports.
+    return permKey === 'admin_control';
+  }
+  if (role === 'admin') {
     return true;
   }
   return Boolean(user?.permissions?.[permKey]);

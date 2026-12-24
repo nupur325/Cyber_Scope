@@ -20,9 +20,10 @@ from app.emailer import (
     send_account_setup_email,
     send_smtp_test_email,
 )
-from app.models.access import UserAccess
+from app.models.access import RefreshToken, SystemSetting, UserAccess
 from app.models.external_source import ExternalDriveSource
 from app.models.ingestion import IngestionUpload
+from app.models.report import SecurityReport
 from app.models.user import User
 from app.rbac import (
     FULL_PERMISSIONS,
@@ -51,10 +52,12 @@ class CreateManagedUserRequest(BaseModel):
     email: str
     password: str
     role: str = "employee"
+    company_name: Optional[str] = None
     permissions: Optional[PermissionsPayload] = None
 
 
 class UpdateManagedUserRequest(BaseModel):
+    company_name: Optional[str] = None
     permissions: Optional[PermissionsPayload] = None
     is_active: Optional[bool] = None
 
@@ -88,6 +91,44 @@ def format_permissions_label(perms: dict) -> str:
     return ", ".join(labels) if labels else "Limited Viewer"
 
 
+def _build_company_summary(admin_user: User, admin_access: UserAccess, emp_access_rows: list[UserAccess]) -> dict:
+    """Build privacy-safe company overview entry (no employee names, emails, or telemetry data)."""
+    total_employees = len(emp_access_rows)
+    active_employees = sum(1 for row in emp_access_rows if row.is_active and row.email_confirmed)
+    pending_employees = sum(1 for row in emp_access_rows if row.is_active and not row.email_confirmed)
+    disabled_employees = sum(1 for row in emp_access_rows if not row.is_active)
+
+    admin_is_active = bool(admin_access.is_active)
+    admin_confirmed = bool(admin_access.email_confirmed)
+    setup_status = "confirmed" if admin_confirmed else "pending"
+    if not admin_is_active:
+        account_status = "disabled"
+    elif not admin_confirmed:
+        account_status = "pending"
+    else:
+        account_status = "active"
+
+    company_label = (admin_access.company_name or "").strip() or f"{admin_user.full_name}'s Organization"
+    return {
+        "id": admin_user.id,
+        "company_name": company_label,
+        "full_name": admin_user.full_name,
+        "email": admin_user.email,
+        "role": admin_access.role,
+        "email_confirmed": admin_confirmed,
+        "is_active": admin_is_active,
+        "setup_status": setup_status,
+        "account_status": account_status,
+        "request_sent_at": admin_access.created_at.isoformat() if admin_access.created_at else None,
+        "created_at": admin_user.created_at.isoformat() if admin_user.created_at else None,
+        "total_employees": total_employees,
+        "total_users": 1 + total_employees,
+        "active_users": (1 if (admin_is_active and admin_confirmed) else 0) + active_employees,
+        "pending_users": (1 if (admin_is_active and not admin_confirmed) else 0) + pending_employees,
+        "disabled_users": (0 if admin_is_active else 1) + disabled_employees,
+    }
+
+
 @router.get("/users")
 def list_managed_users(request: Request, db: Session = Depends(get_db)):
     actor_id = get_actor_user_id(request)
@@ -95,26 +136,58 @@ def list_managed_users(request: Request, db: Session = Depends(get_db)):
     workspace_owner_id = get_workspace_owner_id(actor_id, db)
 
     if actor_access.role == "super_admin":
-        users = db.query(User).order_by(User.id.asc()).all()
-    else:
-        allowed_accesses = (
+        # Privacy isolation: Super Admin lists registered companies (Admins) with user counts only.
+        admin_access_rows = (
             db.query(UserAccess)
-            .filter(
-                (UserAccess.user_id == workspace_owner_id)
-                | (UserAccess.created_by_user_id == workspace_owner_id)
-            )
+            .filter(UserAccess.role == "admin")
+            .order_by(UserAccess.user_id.asc())
             .all()
         )
-        allowed_ids = {item.user_id for item in allowed_accesses}
-        allowed_ids.add(actor_id)
-        users = db.query(User).filter(User.id.in_(allowed_ids)).order_by(User.id.asc()).all()
+        admin_ids = [row.user_id for row in admin_access_rows]
+        admin_users = (
+            {u.id: u for u in db.query(User).filter(User.id.in_(admin_ids)).all()}
+            if admin_ids
+            else {}
+        )
+        emp_rows = (
+            db.query(UserAccess)
+            .filter(
+                UserAccess.role == "employee",
+                UserAccess.created_by_user_id.in_(admin_ids),
+            )
+            .all()
+            if admin_ids
+            else []
+        )
+        emps_by_owner: dict[int, list[UserAccess]] = {}
+        for er in emp_rows:
+            emps_by_owner.setdefault(int(er.created_by_user_id), []).append(er)
 
-    user_name_by_id = {u.id: u.full_name for u in db.query(User).all()}
+        result = [
+            _build_company_summary(admin_users[row.user_id], row, emps_by_owner.get(row.user_id, []))
+            for row in admin_access_rows
+            if row.user_id in admin_users
+        ]
+        return {"users": result}
+
+    allowed_accesses = (
+        db.query(UserAccess)
+        .filter(
+            (UserAccess.user_id == workspace_owner_id)
+            | (UserAccess.created_by_user_id == workspace_owner_id)
+        )
+        .all()
+    )
+    allowed_ids = {item.user_id for item in allowed_accesses}
+    allowed_ids.add(actor_id)
+    users = db.query(User).filter(User.id.in_(allowed_ids)).order_by(User.id.asc()).all()
+
+    user_name_by_id = {u.id: u.full_name for u in users}
     result = []
     for u in users:
         item = serialize_user_with_access(u, db)
         creator_id = item.get("created_by_user_id")
-        item["created_by_name"] = user_name_by_id.get(creator_id, "System Root")
+        item["created_by_name"] = user_name_by_id.get(creator_id, "Platform Owner")
         result.append(item)
 
     return {"users": result}
@@ -138,6 +211,7 @@ def create_managed_user(
     email = payload.email.strip().lower()
     password = payload.password
     target_role = payload.role.strip().lower()
+    company_name = (payload.company_name or "").strip()
 
     if not full_name:
         raise HTTPException(status_code=400, detail="Full name is required.")
@@ -152,12 +226,23 @@ def create_managed_user(
             detail="Role must be 'admin' or 'employee'.",
         )
 
-    # Strictly enforce hierarchy: only Super Admin can create Admins
+    # Strictly enforce hierarchy: only Super Admin can register company Admins;
+    # Super Admin does not manage individual client employees.
     if target_role == "admin" and actor_access.role != "super_admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Super Admin can add Admin (end-user) accounts.",
+            detail="Only Super Admin can add Admin (company owner) accounts.",
         )
+    if target_role == "employee" and actor_access.role == "super_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Employees must be registered by their company Admin inside their workspace.",
+        )
+    if target_role == "admin":
+        if not company_name:
+            raise HTTPException(status_code=400, detail="Company name is required for Admin registration.")
+        if len(company_name) > 150:
+            raise HTTPException(status_code=400, detail="Company name cannot exceed 150 characters.")
 
     existing_user = db.query(User).filter(User.email == email).first()
     if existing_user:
@@ -191,6 +276,7 @@ def create_managed_user(
         new_access = UserAccess(
             user_id=new_user.id,
             role=target_role,
+            company_name=company_name[:150] if target_role == "admin" else None,
             created_by_user_id=owner_id,
             permissions=json.dumps(perms_dict),
             email_confirmed=not needs_confirmation,
@@ -221,10 +307,11 @@ def create_managed_user(
     serialized = serialize_user_with_access(new_user, db)
     serialized["created_by_name"] = actor.full_name
 
+    label_prefix = f"{company_name} ({new_user.full_name})" if target_role == "admin" else f"'{new_user.full_name}'"
     msg = (
-        f"Setup request sent to '{new_user.full_name}' ({new_user.email}). Account stays Pending until they click Accept."
+        f"Setup request sent to {label_prefix} ({new_user.email}). Account stays Pending until they click Accept."
         if needs_confirmation
-        else f"{target_role.capitalize()} '{new_user.full_name}' registered and ready to log in."
+        else f"{target_role.capitalize()} {label_prefix} registered and ready to log in."
     )
 
     return {
@@ -255,12 +342,28 @@ def update_managed_user(
     if target_access.role == "super_admin" and target_user.id != actor_id:
         raise HTTPException(status_code=403, detail="Cannot modify a Super Admin account.")
 
-    if actor_access.role != "super_admin":
-        if target_access.role != "employee" or target_access.created_by_user_id != workspace_owner_id:
+    if actor_access.role == "super_admin":
+        if target_access.role != "admin":
             raise HTTPException(
                 status_code=403,
-                detail="You can only manage employees in your own workspace.",
+                detail="Privacy restriction: Super Admin can only manage client company Admin accounts.",
             )
+    elif target_access.role != "employee" or target_access.created_by_user_id != workspace_owner_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only manage employees in your own workspace.",
+        )
+
+    if payload.company_name is not None and target_access.role == "admin":
+        clean_company = payload.company_name.strip()
+        if not clean_company:
+            raise HTTPException(status_code=400, detail="Company name cannot be empty.")
+        if len(clean_company) > 150:
+            raise HTTPException(status_code=400, detail="Company name cannot exceed 150 characters.")
+        target_access.company_name = clean_company
+
+    cascaded_employees_count = 0
+    message = "User access updated successfully."
 
     if payload.is_active is not None:
         if target_user.id == actor_id and not payload.is_active:
@@ -268,6 +371,31 @@ def update_managed_user(
         target_access.is_active = bool(payload.is_active)
         if not target_access.is_active:
             revoke_user_refresh_tokens(target_user.id, db)
+            # Cascade disable to all employees under a disabled company Admin
+            if target_access.role == "admin":
+                emp_rows = (
+                    db.query(UserAccess)
+                    .filter(
+                        UserAccess.role == "employee",
+                        UserAccess.created_by_user_id == target_user.id,
+                    )
+                    .all()
+                )
+                for emp_row in emp_rows:
+                    emp_row.is_active = False
+                    revoke_user_refresh_tokens(emp_row.user_id, db)
+                cascaded_employees_count = len(emp_rows)
+                company_label = (target_access.company_name or target_user.full_name).strip()
+                message = (
+                    f"{company_label} disabled along with {cascaded_employees_count} employee account(s). "
+                    "All active sessions were revoked."
+                )
+        elif target_access.role == "admin":
+            company_label = (target_access.company_name or target_user.full_name).strip()
+            message = (
+                f"{company_label} Admin account re-enabled. "
+                "Individual employee accounts remain disabled until re-enabled by their Admin."
+            )
 
     if payload.permissions is not None and target_access.role == "employee":
         perms_dict = normalize_permissions(payload.permissions.model_dump(), "employee")
@@ -275,7 +403,8 @@ def update_managed_user(
 
     db.commit()
     return {
-        "message": "User access updated successfully.",
+        "message": message,
+        "cascaded_employees_count": cascaded_employees_count,
         "user": serialize_user_with_access(target_user, db),
     }
 
@@ -301,12 +430,73 @@ def delete_managed_user(
     if target_access.role == "super_admin":
         raise HTTPException(status_code=403, detail="Cannot delete a Super Admin account.")
 
-    if actor_access.role != "super_admin":
-        if target_access.role != "employee" or target_access.created_by_user_id != workspace_owner_id:
+    if actor_access.role == "super_admin":
+        if target_access.role != "admin":
             raise HTTPException(
                 status_code=403,
-                detail="You can only remove employees in your own workspace.",
+                detail="Privacy restriction: Super Admin can only delete client company Admin accounts.",
             )
+        # Permanent company deletion: remove admin, all employees under them, and all company data atomically.
+        company_label = (target_access.company_name or target_user.full_name).strip()
+        emp_access_rows = (
+            db.query(UserAccess)
+            .filter(
+                UserAccess.role == "employee",
+                UserAccess.created_by_user_id == target_user.id,
+            )
+            .all()
+        )
+        emp_ids = [row.user_id for row in emp_access_rows]
+        company_user_ids = [target_user.id, *emp_ids]
+
+        try:
+            db.query(SecurityReport).filter(
+                SecurityReport.user_id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
+            db.query(IngestionUpload).filter(
+                IngestionUpload.user_id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
+            db.query(ExternalDriveSource).filter(
+                ExternalDriveSource.user_id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
+            db.query(RefreshToken).filter(
+                RefreshToken.user_id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
+            db.query(SystemSetting).filter(
+                SystemSetting.updated_by_user_id.in_(company_user_ids)
+            ).update({"updated_by_user_id": None}, synchronize_session=False)
+            # Delete employee access rows before admin access row to satisfy self-referencing FK
+            if emp_ids:
+                db.query(UserAccess).filter(
+                    UserAccess.user_id.in_(emp_ids)
+                ).delete(synchronize_session=False)
+            db.query(UserAccess).filter(
+                UserAccess.user_id == target_user.id
+            ).delete(synchronize_session=False)
+            db.query(User).filter(
+                User.id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=500,
+                detail="Could not permanently delete company due to remaining linked database records.",
+            ) from exc
+
+        return {
+            "message": (
+                f"Permanently deleted '{company_label}' ({len(emp_ids)} employee account(s) "
+                "and all associated company records removed)."
+            ),
+            "deleted_employees_count": len(emp_ids),
+        }
+
+    if target_access.role != "employee" or target_access.created_by_user_id != workspace_owner_id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only remove employees in your own workspace.",
+        )
 
     # Remove access record cleanly; keep FK-safe fallback if user has created logs
     revoke_user_refresh_tokens(target_user.id, db)
@@ -395,9 +585,14 @@ def resend_confirmation_setup_email(
         raise HTTPException(status_code=404, detail="Target user not found.")
 
     target_access = get_or_create_user_access(target_user, db)
-    if actor_access.role != "super_admin":
-        if target_access.role != "employee" or target_access.created_by_user_id != workspace_owner_id:
-            raise HTTPException(status_code=403, detail="You can only manage employees in your workspace.")
+    if actor_access.role == "super_admin":
+        if target_access.role != "admin":
+            raise HTTPException(
+                status_code=403,
+                detail="Privacy restriction: Super Admin can only resend setup links for client company Admins.",
+            )
+    elif target_access.role != "employee" or target_access.created_by_user_id != workspace_owner_id:
+        raise HTTPException(status_code=403, detail="You can only manage employees in your workspace.")
 
     if payload and payload.require_reconfirm and target_access.role != "super_admin":
         target_access.email_confirmed = False
@@ -432,7 +627,10 @@ def resend_confirmation_setup_email(
 
 @router.get("/super-admin/overview")
 def get_super_admin_overview(request: Request, db: Session = Depends(get_db)):
-    """Return full Super Admin organization hierarchy, counts, and platform activity."""
+    """Return privacy-safe Super Admin overview: registered companies & user counts only.
+
+    Never exposes individual client employee records, telemetry uploads, Drive links, or reports.
+    """
     actor_id = get_actor_user_id(request)
     actor = db.query(User).filter(User.id == actor_id).first()
     if not actor:
@@ -445,55 +643,53 @@ def get_super_admin_overview(request: Request, db: Session = Depends(get_db)):
             detail="Super Admin role is required to view the Super Admin console.",
         )
 
-    all_users = db.query(User).order_by(User.id.asc()).all()
-    serialized = [serialize_user_with_access(u, db) for u in all_users]
-    name_by_id = {u["id"]: u["full_name"] for u in serialized}
+    all_access = db.query(UserAccess).all()
+    super_admin_count = sum(1 for row in all_access if row.role == "super_admin")
+    admin_rows = sorted(
+        (row for row in all_access if row.role == "admin"),
+        key=lambda row: row.user_id,
+    )
+    admin_ids = [row.user_id for row in admin_rows]
+    admin_users = (
+        {u.id: u for u in db.query(User).filter(User.id.in_(admin_ids)).all()}
+        if admin_ids
+        else {}
+    )
 
-    admins = [u for u in serialized if u["role"] == "admin"]
-    employees = [u for u in serialized if u["role"] == "employee"]
-    super_admins = [u for u in serialized if u["role"] == "super_admin"]
+    emps_by_owner: dict[int, list[UserAccess]] = {}
+    for row in all_access:
+        if row.role == "employee" and row.created_by_user_id in admin_users:
+            emps_by_owner.setdefault(int(row.created_by_user_id), []).append(row)
 
-    employees_by_owner = {}
-    for emp in employees:
-        emp_copy = dict(emp)
-        emp_copy["created_by_name"] = name_by_id.get(emp.get("created_by_user_id"), "System Root")
-        employees_by_owner.setdefault(emp.get("created_by_user_id"), []).append(emp_copy)
-
-    admins_tree = []
-    matched_owner_ids = set()
-    for adm in admins:
-        adm_copy = dict(adm)
-        adm_copy["created_by_name"] = name_by_id.get(adm.get("created_by_user_id"), "System Root")
-        adm_copy["employees"] = employees_by_owner.get(adm["id"], [])
-        matched_owner_ids.add(adm["id"])
-        admins_tree.append(adm_copy)
-
-    direct_employees = [
-        emp
-        for owner_id, list_emps in employees_by_owner.items()
-        if owner_id not in matched_owner_ids
-        for emp in list_emps
+    companies = [
+        _build_company_summary(admin_users[row.user_id], row, emps_by_owner.get(row.user_id, []))
+        for row in admin_rows
+        if row.user_id in admin_users
     ]
 
-    pending_confirmations = sum(1 for u in serialized if not u["email_confirmed"])
-    total_uploads = db.query(IngestionUpload).count()
-    total_external_sources = db.query(ExternalDriveSource).count()
+    total_employees = sum(c["total_employees"] for c in companies)
+    total_users = sum(c["total_users"] for c in companies)
+    active_companies = sum(1 for c in companies if c["is_active"])
+    disabled_companies = sum(1 for c in companies if not c["is_active"])
+    pending_confirmations = sum(1 for c in companies if not c["email_confirmed"])
 
     return {
         "stats": {
-            "super_admins": len(super_admins),
-            "admins": len(admins),
-            "employees": len(employees),
+            "super_admins": super_admin_count,
+            "companies": len(companies),
+            "admins": len(companies),
+            "employees": total_employees,
+            "total_employees": total_employees,
+            "total_users": total_users,
+            "active_companies": active_companies,
+            "disabled_companies": disabled_companies,
             "pending_confirmations": pending_confirmations,
-            "total_uploads": total_uploads,
-            "total_external_sources": total_external_sources,
         },
         "require_admin_email_confirmation": get_setting_bool(
             SETTING_REQUIRE_ADMIN_CONFIRMATION, db, default=True
         ),
         "smtp": mask_smtp_config_summary(),
-        "admins_tree": admins_tree,
-        "direct_employees": direct_employees,
+        "companies": companies,
     }
 
 

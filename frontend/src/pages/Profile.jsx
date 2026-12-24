@@ -295,6 +295,11 @@ function Profile() {
                   </div>
                   <div className="profile-header-meta">
                     <h2 className="profile-heading">{displayName}</h2>
+                    {storedUser?.company_name && (
+                      <p className="profile-email-text" style={{ fontWeight: 600, color: '#1e3a8a' }}>
+                        {storedUser.company_name}
+                      </p>
+                    )}
                     <p className="profile-email-text">{email || 'No email available'}</p>
                     <span className="profile-status-pill">{formatRoleLabel(role)} • Active</span>
                   </div>
@@ -367,14 +372,37 @@ function Profile() {
                   </p>
                 </div>
                 <div className="perm-tags-wrap">
-                  <span className={`perm-tag ${role !== 'employee' || perms.view_logs ? '' : 'perm-tag-muted'}`}>
-                    Checking Logs: {role !== 'employee' || perms.view_logs ? 'Allowed' : 'Restricted'}
+                  <span
+                    className={`perm-tag ${
+                      role === 'admin' || (role === 'employee' && perms.view_logs) ? '' : 'perm-tag-muted'
+                    }`}
+                  >
+                    Checking Logs:{' '}
+                    {role === 'super_admin'
+                      ? 'Restricted (Tenant Privacy)'
+                      : role === 'admin' || perms.view_logs
+                        ? 'Allowed'
+                        : 'Restricted'}
                   </span>
-                  <span className={`perm-tag ${role !== 'employee' || perms.edit_logs ? '' : 'perm-tag-muted'}`}>
-                    Changing Logs: {role !== 'employee' || perms.edit_logs ? 'Allowed' : 'Restricted'}
+                  <span
+                    className={`perm-tag ${
+                      role === 'admin' || (role === 'employee' && perms.edit_logs) ? '' : 'perm-tag-muted'
+                    }`}
+                  >
+                    Changing Logs:{' '}
+                    {role === 'super_admin'
+                      ? 'Restricted (Tenant Privacy)'
+                      : role === 'admin' || perms.edit_logs
+                        ? 'Allowed'
+                        : 'Restricted'}
                   </span>
-                  <span className={`perm-tag ${role !== 'employee' || perms.admin_control ? '' : 'perm-tag-muted'}`}>
-                    Admin Control: {role !== 'employee' || perms.admin_control ? 'Allowed' : 'Restricted'}
+                  <span
+                    className={`perm-tag ${
+                      role === 'super_admin' || role === 'admin' || perms.admin_control ? '' : 'perm-tag-muted'
+                    }`}
+                  >
+                    Admin Control:{' '}
+                    {role === 'super_admin' || role === 'admin' || perms.admin_control ? 'Allowed' : 'Restricted'}
                   </span>
                 </div>
               </section>
@@ -548,10 +576,10 @@ function Profile() {
                   lineHeight: 1.55,
                 }}
               >
-                <strong>3-Tier Role Hierarchy:</strong>
-                <br />• <strong>Super Admin:</strong> Manages Org &amp; Admins, global security policies, and all workspaces.
-                <br />• <strong>Admin (End-User):</strong> Registers Employees via User Management and grants Checking Logs, Changing Logs, or Admin Control.
-                <br />• <strong>Employee:</strong> Signs in with Admin-provided credentials; actions restricted strictly by assigned permissions.
+                <strong>3-Tier SaaS Role Hierarchy:</strong>
+                <br />• <strong>Super Admin (Product Owner):</strong> Registers client companies (Admins), views total company user counts, and manages global platform policies — strictly blocked from client telemetry data, reports, and individual employee accounts.
+                <br />• <strong>Admin (Company Head):</strong> Manages their company&apos;s Employees, telemetry sources, logs, and reports. If the Admin is disabled, all employees under that company are disabled too.
+                <br />• <strong>Employee:</strong> Signs in under their company Admin&apos;s workspace with assigned permissions.
               </div>
             </section>
           )}
