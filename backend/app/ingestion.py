@@ -16,7 +16,9 @@ import pandas as pd
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.analyzer import analyze_dataframe, persist_analysis_for_upload
 from app.database import get_db
+from app.models.analysis import TelemetryBucket, TelemetryFinding
 from app.models.external_source import ExternalDriveSource
 from app.models.ingestion import IngestionUpload
 from app.rbac import get_visible_user_ids, get_workspace_owner_id, require_permission
@@ -262,6 +264,8 @@ def parse_and_validate_telemetry(file_name: str, raw_bytes: bytes) -> dict:
     completeness_pct = round(((total_cells - total_missing_cells) / total_cells) * 100, 1)
 
     notes = []
+    analysis_result = analyze_dataframe(df, timestamp_col, file_name=file_name)
+
     if timestamp_col:
         if invalid_timestamps > 0:
             notes.append(f"{invalid_timestamps} row(s) have invalid or missing '{timestamp_col}' timestamps.")
@@ -282,12 +286,18 @@ def parse_and_validate_telemetry(file_name: str, raw_bytes: bytes) -> dict:
         "records_accepted": records_accepted,
         "records_rejected": records_rejected,
         "status": ingestion_status,
+        "analysis": analysis_result,
         "validation_summary": {
             "columns": columns,
             "timestamp_column": timestamp_col,
             "invalid_timestamps": invalid_timestamps,
             "missing_fields": missing_fields,
             "completeness_pct": completeness_pct,
+            "duplicate_count": analysis_result["duplicate_count"],
+            "health_score": analysis_result["health_score"],
+            "health_label": analysis_result["health_label"],
+            "findings_count": len(analysis_result["findings"]),
+            "used_ml": analysis_result["used_ml"],
             "notes": notes,
         },
     }
@@ -449,6 +459,14 @@ def sync_single_external_source(src: ExternalDriveSource, db: Session, actor_use
             validation_summary=json.dumps(result["validation_summary"]),
         )
         db.add(record)
+        db.flush()
+        owner_id = get_workspace_owner_id(actor_user_id or src.user_id, db)
+        persist_analysis_for_upload(
+            db,
+            owner_id=owner_id,
+            upload_id=record.id,
+            analysis=result.get("analysis") or {},
+        )
         src.last_sync_status = "Synced"
         src.last_sync_message = (
             f"Fetched {result['records_accepted']}/{result['total_records']} valid rows into '{file_name}'."
@@ -524,6 +542,13 @@ async def upload_telemetry_file(
         validation_summary=json.dumps(result["validation_summary"]),
     )
     db.add(record)
+    db.flush()
+    persist_analysis_for_upload(
+        db,
+        owner_id=get_workspace_owner_id(user_id, db),
+        upload_id=record.id,
+        analysis=result.get("analysis") or {},
+    )
     db.commit()
     db.refresh(record)
 
@@ -568,6 +593,13 @@ def sync_from_google_drive(
         validation_summary=json.dumps(result["validation_summary"]),
     )
     db.add(record)
+    db.flush()
+    persist_analysis_for_upload(
+        db,
+        owner_id=get_workspace_owner_id(user_id, db),
+        upload_id=record.id,
+        analysis=result.get("analysis") or {},
+    )
     db.commit()
     db.refresh(record)
 
@@ -814,6 +846,12 @@ def delete_ingestion_upload(
     if not record:
         raise HTTPException(status_code=404, detail="Upload record not found.")
 
+    db.query(TelemetryBucket).filter(TelemetryBucket.upload_id == record.id).delete(
+        synchronize_session=False
+    )
+    db.query(TelemetryFinding).filter(TelemetryFinding.upload_id == record.id).delete(
+        synchronize_session=False
+    )
     db.delete(record)
     db.commit()
     return {"message": "Upload record deleted."}

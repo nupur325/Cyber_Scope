@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.access import router as access_router
+from app.analysis import router as analysis_router
 from app.auth import decode_access_token, router as auth_router
 from app.database import Base, SessionLocal, engine, ensure_schema_migrations
 from app.ingestion import router as ingestion_router, run_due_automated_syncs
@@ -19,6 +20,8 @@ from app.models import (  # noqa: F401 - ensures all tables are registered
     RefreshToken,
     SecurityReport,
     SystemSetting,
+    TelemetryBucket,
+    TelemetryFinding,
     User,
     UserAccess,
 )
@@ -165,6 +168,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(access_router)
 app.include_router(ingestion_router)
+app.include_router(analysis_router)
 app.include_router(reports_router)
 
 
