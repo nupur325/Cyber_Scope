@@ -17,11 +17,9 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.access import UserAccess
 from app.models.external_source import ExternalDriveSource
 from app.models.ingestion import IngestionUpload
-from app.rbac import get_or_create_user_access, get_workspace_owner_id, require_permission
-from app.models.user import User
+from app.rbac import get_visible_user_ids, get_workspace_owner_id, require_permission
 
 logger = logging.getLogger(__name__)
 
@@ -96,27 +94,6 @@ def get_authenticated_user_id(request: Request) -> int:
             detail="Not authenticated.",
         )
     return int(user["id"])
-
-
-def get_visible_user_ids(actor_id: int, db: Session) -> Optional[list[int]]:
-    """Return workspace user IDs visible to actor (None means super_admin sees all)."""
-    actor = db.query(User).filter(User.id == actor_id).first()
-    if not actor:
-        return [actor_id]
-    access = get_or_create_user_access(actor, db)
-    if access.role == "super_admin":
-        return None
-
-    owner_id = get_workspace_owner_id(actor_id, db)
-    team_rows = (
-        db.query(UserAccess.user_id)
-        .filter((UserAccess.user_id == owner_id) | (UserAccess.created_by_user_id == owner_id))
-        .all()
-    )
-    ids = {row[0] for row in team_rows}
-    ids.add(owner_id)
-    ids.add(actor_id)
-    return list(ids)
 
 
 def serialize_upload(item: IngestionUpload) -> dict:

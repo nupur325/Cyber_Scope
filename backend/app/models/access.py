@@ -11,6 +11,7 @@ class UserAccess(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("cs_users.id"), unique=True, nullable=False, index=True)
     role = Column(String(30), nullable=False, default="admin")
+    company_name = Column(String(150), nullable=True)
     created_by_user_id = Column(Integer, ForeignKey("cs_users.id"), nullable=True, index=True)
     permissions = Column(
         Text,
