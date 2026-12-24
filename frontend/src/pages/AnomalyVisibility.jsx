@@ -1,57 +1,118 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, EyeOff, Search } from 'lucide-react';
-import TelemetryVolumeChart from '../components/TelemetryVolumeChart';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
-  DASHBOARD_DATA_BY_RANGE,
-  OPEN_ANOMALIES,
-  RECENT_FINDINGS,
-  VISIBILITY_GAPS,
-} from '../data/dashboardData';
+  Activity,
+  AlertTriangle,
+  Calendar,
+  CheckCircle2,
+  CloudUpload,
+  EyeOff,
+  Search,
+  TrendingDown,
+} from 'lucide-react';
+import TelemetryVolumeChart from '../components/TelemetryVolumeChart';
+import { apiRequest } from '../utils/api';
 import '../styles/dashboard.css';
 import '../styles/pages.css';
 
+function getBannerTone(overview) {
+  if (!overview?.has_data) return '';
+  if (overview.stats?.critical_issues > 0) return 'critical';
+  if (overview.stats?.open_issues > 0) return 'warning';
+  return 'healthy';
+}
+
+function getSeverityPillClass(severity) {
+  if (severity === 'Critical') return 'cs-pill-critical';
+  if (severity === 'High') return 'cs-pill-high';
+  if (severity === 'Medium') return 'cs-pill-medium';
+  return 'cs-pill-low';
+}
+
 function AnomalyVisibility() {
+  const navigate = useNavigate();
+  const [dateRange, setDateRange] = useState('7d');
+  const [overview, setOverview] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [severityFilter, setSeverityFilter] = useState('All');
-  const [resolvedSources, setResolvedSources] = useState({});
+  const [updatingId, setUpdatingId] = useState(null);
 
-  const range7d = DASHBOARD_DATA_BY_RANGE['7d'];
-  const activeSourcesMetric = range7d.metrics.find((m) => m.id === 'active-sources') || range7d.metrics[1];
-  const criticalSeverity = OPEN_ANOMALIES.severities[0];
-  const volumeBelowBaseline = OPEN_ANOMALIES.breakdown[0];
+  const loadOverview = useCallback(async (rangeVal) => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await apiRequest(`/api/analysis/overview?range=${encodeURIComponent(rangeVal)}`, {
+        auth: true,
+      });
+      setOverview(data);
+    } catch (err) {
+      setError(err.message || 'Could not load analysis data.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const filteredGaps = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return VISIBILITY_GAPS.filter((item) => {
-      const matchesQuery =
-        !q ||
-        item.source.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q);
-      const matchesSeverity =
-        severityFilter === 'All' || item.severity === severityFilter;
-      return matchesQuery && matchesSeverity;
-    });
-  }, [searchQuery, severityFilter]);
+  useEffect(() => {
+    let ignore = false;
+    apiRequest(`/api/analysis/overview?range=${encodeURIComponent(dateRange)}`, { auth: true })
+      .then((data) => {
+        if (!ignore) setOverview(data);
+      })
+      .catch((err) => {
+        if (!ignore) setError(err.message || 'Could not load analysis data.');
+      })
+      .finally(() => {
+        if (!ignore) setLoading(false);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [dateRange]);
+
+  const handleToggleStatus = async (finding) => {
+    const nextStatus = finding.status === 'Open' ? 'Resolved' : 'Open';
+    setUpdatingId(finding.id);
+    setError('');
+    try {
+      await apiRequest(`/api/analysis/findings/${finding.id}`, {
+        method: 'PATCH',
+        auth: true,
+        body: { status: nextStatus },
+      });
+      await loadOverview(dateRange);
+    } catch (err) {
+      setError(err.message || 'Could not update issue status.');
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const stats = overview?.stats || {
+    open_issues: 0,
+    critical_issues: 0,
+    silent_sources: 0,
+    drop_count: 0,
+    spike_count: 0,
+  };
 
   const filteredFindings = useMemo(() => {
+    const items = Array.isArray(overview?.findings) ? overview.findings : [];
     const q = searchQuery.trim().toLowerCase();
-    return RECENT_FINDINGS.filter((item) => {
+    return items.filter((item) => {
+      const matchesSeverity = severityFilter === 'All' || item.severity === severityFilter;
       const matchesQuery =
         !q ||
-        item.source.toLowerCase().includes(q) ||
-        item.finding.toLowerCase().includes(q);
-      const matchesSeverity =
-        severityFilter === 'All' || item.severity === severityFilter;
-      return matchesQuery && matchesSeverity;
+        item.source_name.toLowerCase().includes(q) ||
+        item.title.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.reason.toLowerCase().includes(q);
+      return matchesSeverity && matchesQuery;
     });
-  }, [searchQuery, severityFilter]);
+  }, [overview, searchQuery, severityFilter]);
 
-  const toggleResolved = (sourceName) => {
-    setResolvedSources((prev) => ({
-      ...prev,
-      [sourceName]: !prev[sourceName],
-    }));
-  };
+  const anomalyCount = (overview?.volume_series || []).filter((p) => p.anomaly).length;
 
   return (
     <div className="figma-page">
@@ -59,234 +120,240 @@ function AnomalyVisibility() {
         <div className="figma-page-heading-group">
           <h1 className="figma-page-title">Anomaly &amp; Visibility</h1>
           <p className="figma-page-subtitle">
-            Detect unusual telemetry volume drops, silent sources, and monitoring blind spots.
+            Spot sudden drops in log activity and devices that stopped sending logs.
           </p>
         </div>
+
+        <label className="date-select-wrap" aria-label="Select time range">
+          <Calendar size={17} aria-hidden="true" />
+          <select
+            className="date-select-control"
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value)}
+          >
+            <option value="24h">Last 24 Hours</option>
+            <option value="7d">Last 7 Days</option>
+            <option value="30d">Last 30 Days</option>
+          </select>
+        </label>
       </div>
 
-      <section className="quality-kpi-grid" aria-label="Anomaly summary cards">
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon amber" aria-hidden="true">
-            <AlertTriangle size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Open Anomalies</span>
-            <span className="quality-kpi-value">{OPEN_ANOMALIES.total}</span>
-            <span className="quality-kpi-trend">
-              <strong>{criticalSeverity.count} critical</strong> require review
-            </span>
-          </div>
+      {error && (
+        <div className="figma-alert-error" role="alert">
+          {error}
         </div>
+      )}
 
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon purple" aria-hidden="true">
-            <EyeOff size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Visibility Gaps</span>
-            <span className="quality-kpi-value">{VISIBILITY_GAPS.length}</span>
-            <span className="quality-kpi-trend">Late or silent log streams</span>
-          </div>
-        </div>
+      {!loading && overview && !overview.has_data ? (
+        <section className="simple-empty-state">
+          <CloudUpload size={36} color="#166bf1" aria-hidden="true" />
+          <h2>No log files uploaded yet</h2>
+          <p>
+            Upload a CSV or JSON security log file in Data Ingestion. CyberScope will automatically check for unusual drops, spikes, and silent sources.
+          </p>
+          <button
+            type="button"
+            className="btn-navy-primary"
+            onClick={() => navigate('/telemetry')}
+          >
+            <CloudUpload size={16} aria-hidden="true" />
+            <span>Upload Telemetry File</span>
+          </button>
+        </section>
+      ) : (
+        <>
+          {overview?.takeaway && (
+            <div className={`health-takeaway-banner ${getBannerTone(overview)}`} role="status">
+              <span>{overview.takeaway}</span>
+              {overview.health_score != null && (
+                <strong>
+                  Health Score: {overview.health_score}/100 ({overview.health_label})
+                </strong>
+              )}
+            </div>
+          )}
 
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon blue" aria-hidden="true">
-            <AlertTriangle size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Volume Below Baseline</span>
-            <span className="quality-kpi-value">{volumeBelowBaseline.count}</span>
-            <span className="quality-kpi-trend">Sudden drops flagged</span>
-          </div>
-        </div>
-
-        <div className="quality-kpi-card">
-          <div className="quality-kpi-icon green" aria-hidden="true">
-            <CheckCircle2 size={24} />
-          </div>
-          <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Active Sources</span>
-            <span className="quality-kpi-value">{activeSourcesMetric.value}</span>
-            <span className="quality-kpi-trend">{activeSourcesMetric.subtext}</span>
-          </div>
-        </div>
-      </section>
-
-      <section
-        className="figma-card"
-        style={{ padding: '18px 20px' }}
-        aria-label="Telemetry volume anomaly timeline"
-      >
-        <div className="figma-card-title-wrap" style={{ marginBottom: '10px' }}>
-          <AlertTriangle size={19} color="#162a4b" aria-hidden="true" />
-          <h2 className="figma-card-title">Telemetry Volume vs Expected Range</h2>
-        </div>
-        <TelemetryVolumeChart data={range7d.volumeSeries} xAxisTicks={range7d.xAxisTicks} />
-      </section>
-
-      <section className="figma-card" aria-label="Visibility gaps table">
-        <div className="figma-card-header">
-          <div className="figma-card-title-wrap">
-            <EyeOff size={19} color="#162a4b" aria-hidden="true" />
-            <h2 className="figma-card-title">Visibility Gaps &amp; Silent Sources</h2>
-          </div>
-
-          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-            <div style={{ position: 'relative' }}>
-              <Search
-                size={15}
-                style={{
-                  position: 'absolute',
-                  left: '11px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  color: '#7a8eaf',
-                }}
+          {/* 4 Simple, Responsive KPI Cards */}
+          <section className="quality-kpi-grid" aria-label="Anomaly summary cards">
+            <div className="quality-kpi-card">
+              <div
+                className={`quality-kpi-icon ${stats.critical_issues > 0 ? 'red' : 'amber'}`}
                 aria-hidden="true"
-              />
-              <input
-                type="text"
-                className="figma-filter-input"
-                style={{ minWidth: '200px' }}
-                placeholder="Filter sources..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Filter visibility gaps"
-              />
+              >
+                <AlertTriangle size={22} />
+              </div>
+              <div className="quality-kpi-body">
+                <span className="quality-kpi-label">Open Issues</span>
+                <span className="quality-kpi-value">{loading ? '—' : stats.open_issues}</span>
+                <span className="quality-kpi-trend">
+                  {stats.critical_issues > 0 ? (
+                    <>
+                      <strong className="trend-danger">{stats.critical_issues} urgent</strong> to check first
+                    </>
+                  ) : (
+                    'No urgent issues'
+                  )}
+                </span>
+              </div>
             </div>
 
-            <select
-              className="figma-filter-select"
-              value={severityFilter}
-              onChange={(e) => setSeverityFilter(e.target.value)}
-              aria-label="Filter by severity"
-            >
-              <option value="All">All Severities</option>
-              <option value="Critical">Critical</option>
-              <option value="High">High</option>
-              <option value="Medium">Medium</option>
-              <option value="Low">Low</option>
-            </select>
-          </div>
-        </div>
+            <div className="quality-kpi-card">
+              <div className="quality-kpi-icon purple" aria-hidden="true">
+                <EyeOff size={22} />
+              </div>
+              <div className="quality-kpi-body">
+                <span className="quality-kpi-label">Stopped Reporting</span>
+                <span className="quality-kpi-value">{loading ? '—' : stats.silent_sources}</span>
+                <span className="quality-kpi-trend">Sources that went quiet</span>
+              </div>
+            </div>
 
-        <div className="figma-table-wrap">
-          <table className="figma-table">
-            <thead>
-              <tr>
-                <th>Source</th>
-                <th>Category</th>
-                <th>Expected Schedule</th>
-                <th>Last Event</th>
-                <th>Severity</th>
-                <th>Status</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredGaps.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', color: '#5c719c', padding: '24px' }}>
-                    No visibility gaps match the current filter.
-                  </td>
-                </tr>
-              ) : (
-                filteredGaps.map((gap) => {
-                  const isResolved = Boolean(resolvedSources[gap.source]);
-                  return (
-                    <tr key={gap.source}>
-                      <td style={{ fontWeight: 600 }}>{gap.source}</td>
-                      <td>{gap.category}</td>
-                      <td>{gap.expected}</td>
-                      <td>{gap.lastEvent}</td>
-                      <td>
-                        <span className={`cs-pill cs-pill-${gap.severity.toLowerCase()}`}>
-                          <span className="cs-pill-dot" />
-                          {gap.severity}
-                        </span>
-                      </td>
-                      <td>
-                        <span className={`cs-pill ${isResolved ? 'cs-pill-resolved' : 'cs-pill-open'}`}>
-                          <span className="cs-pill-dot" />
-                          {isResolved ? 'Acknowledged' : 'Open'}
-                        </span>
-                      </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn-outline-soft"
-                          style={{ height: '32px', padding: '0 12px', fontSize: '12.5px' }}
-                          onClick={() => toggleResolved(gap.source)}
-                        >
-                          {isResolved ? 'Reopen' : 'Acknowledge'}
-                        </button>
+            <div className="quality-kpi-card">
+              <div className="quality-kpi-icon blue" aria-hidden="true">
+                <TrendingDown size={22} />
+              </div>
+              <div className="quality-kpi-body">
+                <span className="quality-kpi-label">Sudden Drops</span>
+                <span className="quality-kpi-value">{loading ? '—' : stats.drop_count}</span>
+                <span className="quality-kpi-trend">Lower than normal activity</span>
+              </div>
+            </div>
+
+            <div className="quality-kpi-card">
+              <div className="quality-kpi-icon green" aria-hidden="true">
+                <Activity size={22} />
+              </div>
+              <div className="quality-kpi-body">
+                <span className="quality-kpi-label">Health Score</span>
+                <span className="quality-kpi-value">
+                  {loading || overview?.health_score == null ? '—' : `${overview.health_score}`}
+                </span>
+                <span className="quality-kpi-trend">{overview?.health_label || 'Calculating...'}</span>
+              </div>
+            </div>
+          </section>
+
+          {/* Self-Explanatory Chart */}
+          <section
+            className="figma-card"
+            style={{ padding: '18px 20px' }}
+            aria-label="Log activity over time"
+          >
+            <div style={{ marginBottom: '12px' }}>
+              <h2 className="figma-card-title" style={{ fontSize: '17px' }}>
+                Log Activity vs Normal Range
+              </h2>
+              <p className="figma-page-subtitle" style={{ fontSize: '13.5px', marginTop: '4px' }}>
+                {anomalyCount > 0
+                  ? `${anomalyCount} unusual time window${anomalyCount === 1 ? '' : 's'} found (marked with red dots). Hover over any point for details.`
+                  : 'Log volume stayed steady within the normal range. Hover over any point to see exact counts.'}
+              </p>
+            </div>
+            <TelemetryVolumeChart data={overview?.volume_series || []} showLegend />
+          </section>
+
+          {/* Simple Actionable Findings List */}
+          <section className="figma-card" aria-label="Detected issues list">
+            <div className="figma-card-header">
+              <div className="figma-card-title-wrap">
+                <CheckCircle2 size={18} color="#162a4b" aria-hidden="true" />
+                <h2 className="figma-card-title">Issues &amp; What to Check ({filteredFindings.length})</h2>
+              </div>
+
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <div className="sources-search-wrap" style={{ minWidth: '200px' }}>
+                  <Search size={15} className="sources-search-icon" aria-hidden="true" />
+                  <input
+                    type="search"
+                    className="sources-search-input"
+                    style={{ height: '34px' }}
+                    placeholder="Search source or issue..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                </div>
+
+                {['All', 'Critical', 'High', 'Medium', 'Low'].map((sev) => (
+                  <button
+                    key={sev}
+                    type="button"
+                    className={`filter-chip ${severityFilter === sev ? 'active' : ''}`}
+                    onClick={() => setSeverityFilter(sev)}
+                  >
+                    {sev}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="figma-table-wrap">
+              <table className="figma-table">
+                <thead>
+                  <tr>
+                    <th>Issue</th>
+                    <th>What Happened &amp; What to Check</th>
+                    <th>Severity</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredFindings.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} style={{ textAlign: 'center', color: '#64748b', padding: '24px' }}>
+                        No issues match the current filter.
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section className="figma-card" aria-label="Recent anomaly findings">
-        <div className="figma-card-header">
-          <div className="figma-card-title-wrap">
-            <AlertTriangle size={19} color="#162a4b" aria-hidden="true" />
-            <h2 className="figma-card-title">Recent Anomaly Findings</h2>
-          </div>
-        </div>
-
-        <div className="figma-table-wrap">
-          <table className="figma-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Detected</th>
-                <th>Finding</th>
-                <th>Source</th>
-                <th>Severity</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredFindings.length === 0 ? (
-                <tr>
-                  <td colSpan={6} style={{ textAlign: 'center', color: '#5c719c', padding: '24px' }}>
-                    No anomaly findings match the current filter.
-                  </td>
-                </tr>
-              ) : (
-                filteredFindings.map((item) => (
-                  <tr key={item.id}>
-                    <td style={{ fontWeight: 600 }}>{item.id}</td>
-                    <td>{item.detected}</td>
-                    <td>{item.finding}</td>
-                    <td>{item.source}</td>
-                    <td>
-                      <span className={`cs-pill cs-pill-${item.severity.toLowerCase()}`}>
-                        <span className="cs-pill-dot" />
-                        {item.severity}
-                      </span>
-                    </td>
-                    <td>
-                      <span
-                        className={`cs-pill ${
-                          item.status === 'Resolved' ? 'cs-pill-resolved' : 'cs-pill-open'
-                        }`}
-                      >
-                        <span className="cs-pill-dot" />
-                        {item.status}
-                      </span>
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                  ) : (
+                    filteredFindings.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <div style={{ fontWeight: 600, color: '#0f172a' }}>{item.title}</div>
+                          <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                            {item.category} &middot; {item.source_name}
+                          </div>
+                        </td>
+                        <td style={{ maxWidth: '380px' }}>
+                          <div style={{ fontSize: '13px', color: '#1e293b' }}>{item.reason}</div>
+                          <div style={{ fontSize: '12px', color: '#475569', marginTop: '3px' }}>
+                            <strong>Check:</strong> {item.recommendation}
+                          </div>
+                        </td>
+                        <td>
+                          <span className={`cs-pill ${getSeverityPillClass(item.severity)}`}>
+                            <span className="cs-pill-dot" aria-hidden="true" />
+                            {item.severity}
+                          </span>
+                        </td>
+                        <td>
+                          <span
+                            className={`cs-pill ${
+                              item.status === 'Resolved' ? 'cs-pill-resolved' : 'cs-pill-open'
+                            }`}
+                          >
+                            {item.status}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <button
+                            type="button"
+                            className="btn-outline-soft"
+                            style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                            disabled={updatingId === item.id}
+                            onClick={() => handleToggleStatus(item)}
+                          >
+                            {item.status === 'Open' ? 'Mark Resolved' : 'Reopen'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      )}
     </div>
   );
 }
