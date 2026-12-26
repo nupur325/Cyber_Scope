@@ -1,4 +1,4 @@
-"""Live, plain-English telemetry health, quality, and anomaly APIs scoped per company workspace."""
+"""Live, plain-English telemetry health, quality, and anomaly APIs with Option 2 isolation + peer shares."""
 
 from datetime import datetime, timedelta, timezone
 import json
@@ -13,7 +13,14 @@ from app.database import get_db
 from app.models.analysis import TelemetryBucket, TelemetryFinding
 from app.models.external_source import ExternalDriveSource
 from app.models.ingestion import IngestionUpload
-from app.rbac import get_actor_user_id, get_visible_user_ids, get_workspace_owner_id, require_permission
+from app.models.user import User
+from app.rbac import (
+    can_modify_user_record,
+    get_actor_user_id,
+    get_visible_user_ids,
+    get_workspace_owner_id,
+    require_permission,
+)
 
 router = APIRouter(prefix="/api/analysis", tags=["Telemetry Analysis"])
 
@@ -25,10 +32,26 @@ class UpdateFindingStatusRequest(BaseModel):
     status: str
 
 
-def _serialize_finding(item: TelemetryFinding) -> dict:
+def _serialize_finding(
+    item: TelemetryFinding,
+    *,
+    upload_owner_map: Optional[dict[int, int]] = None,
+    user_map: Optional[dict[int, User]] = None,
+    actor_id: Optional[int] = None,
+    actor_is_admin: bool = False,
+) -> dict:
+    u_owner_id = (upload_owner_map or {}).get(item.upload_id) if item.upload_id is not None else None
+    uploader = (user_map or {}).get(u_owner_id) if u_owner_id is not None else None
+    resolver = (user_map or {}).get(item.resolved_by_user_id) if item.resolved_by_user_id is not None else None
+    can_resolve = bool(
+        actor_is_admin
+        or (actor_id is not None and u_owner_id is not None and int(u_owner_id) == int(actor_id))
+    )
     return {
         "id": item.id,
         "upload_id": item.upload_id,
+        "uploaded_by_user_id": u_owner_id,
+        "uploaded_by_name": uploader.full_name if uploader else "Team Member",
         "source_name": item.source_name,
         "category": item.category,
         "severity": item.severity,
@@ -36,6 +59,10 @@ def _serialize_finding(item: TelemetryFinding) -> dict:
         "reason": item.reason,
         "recommendation": item.recommendation,
         "status": item.status,
+        "resolved_by_user_id": item.resolved_by_user_id,
+        "resolved_by_name": resolver.full_name if resolver else None,
+        "resolved_at": item.resolved_at.isoformat() if item.resolved_at else None,
+        "can_resolve": can_resolve,
         "detected_at": item.detected_at.isoformat() if item.detected_at else None,
     }
 
@@ -52,7 +79,7 @@ def _build_takeaway(
     if not has_data:
         return "Upload a CSV or JSON log file to check the health of your security logs."
     if open_issues == 0:
-        return f"Everything looks healthy ({health_score}/100). No open problems found in your uploaded logs."
+        return f"Everything looks healthy ({health_score}/100). No open problems found in the selected logs."
 
     parts = []
     if critical_issues > 0:
@@ -70,17 +97,18 @@ def _build_takeaway(
 def get_analysis_overview(
     request: Request,
     range_key: str = Query(default="7d", alias="range"),
+    target_user_id: Optional[int] = Query(default=None),
+    upload_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     actor_id = get_actor_user_id(request)
-    require_permission(actor_id, "view_logs", db)
+    actor_access = require_permission(actor_id, "view_logs", db)
 
     clean_range = range_key if range_key in RANGE_DAYS else "7d"
     owner_id = get_workspace_owner_id(actor_id, db)
-    visible_ids = get_visible_user_ids(actor_id, db)
+    visible_ids = get_visible_user_ids(actor_id, db, target_user_id=target_user_id)
     cutoff = datetime.now(timezone.utc) - timedelta(days=RANGE_DAYS[clean_range])
 
-    # Pull company uploads within range (or fall back to all company uploads so historical log files still show clearly)
     all_uploads = (
         db.query(IngestionUpload)
         .filter(IngestionUpload.user_id.in_(visible_ids))
@@ -88,10 +116,14 @@ def get_analysis_overview(
         .all()
     ) if visible_ids else []
 
+    if upload_id is not None:
+        all_uploads = [u for u in all_uploads if int(u.id) == int(upload_id)]
+
     if not all_uploads:
         return {
             "has_data": False,
             "range": clean_range,
+            "target_user_id": target_user_id,
             "health_score": None,
             "health_label": "No Data Yet",
             "takeaway": _build_takeaway(
@@ -135,8 +167,9 @@ def get_analysis_overview(
         )
         >= cutoff
     ]
-    uploads = range_uploads if range_uploads else all_uploads
+    uploads = range_uploads if (range_uploads and upload_id is None) else all_uploads
     upload_ids = [u.id for u in uploads]
+    upload_owner_map = {int(u.id): int(u.user_id) for u in uploads}
 
     total_records = sum(int(u.total_records or 0) for u in uploads)
     accepted_records = sum(int(u.records_accepted or 0) for u in uploads)
@@ -170,7 +203,6 @@ def get_analysis_overview(
     missing_pct = round(max(0.0, 100.0 - avg_completeness), 1)
     complete_pct = round(max(0.0, 100.0 - missing_pct - invalid_pct), 1)
 
-    # Pull persisted findings for selected uploads
     findings_rows = (
         db.query(TelemetryFinding)
         .filter(
@@ -185,6 +217,15 @@ def get_analysis_overview(
             SEVERITY_ORDER.get(f.severity, 9),
             -(f.id or 0),
         )
+    )
+
+    user_ids_needed = {int(u.user_id) for u in uploads} | {
+        int(f.resolved_by_user_id) for f in findings_rows if f.resolved_by_user_id is not None
+    }
+    user_map = (
+        {u.id: u for u in db.query(User).filter(User.id.in_(user_ids_needed)).all()}
+        if user_ids_needed
+        else {}
     )
 
     open_findings = [f for f in findings_rows if f.status == "Open"]
@@ -202,7 +243,6 @@ def get_analysis_overview(
         penalty = min(25, critical_issues * 6 + open_issues * 2)
         health_score = round(max(0.0, min(100.0, avg_completeness - penalty)), 1)
 
-    # Issues breakdown by plain-English category
     category_counts: dict[str, int] = {}
     for f in open_findings:
         category_counts[f.category] = category_counts.get(f.category, 0) + 1
@@ -221,7 +261,6 @@ def get_analysis_overview(
         for cat, cnt in sorted(category_counts.items(), key=lambda kv: kv[1], reverse=True)
     ]
 
-    # Pull time-window buckets from the most recent upload with bucketed timestamps
     bucket_rows = (
         db.query(TelemetryBucket)
         .filter(
@@ -231,7 +270,6 @@ def get_analysis_overview(
         .order_by(TelemetryBucket.bucket_time.asc(), TelemetryBucket.id.asc())
         .all()
     )
-    # Group buckets across uploads by bucket_label/time cleanly so lines never zig-zag across duplicate windows
     merged_buckets: dict[datetime, dict] = {}
     for b in bucket_rows:
         bt = b.bucket_time
@@ -260,13 +298,22 @@ def get_analysis_overview(
 
     connected_sources = (
         db.query(ExternalDriveSource)
-        .filter(ExternalDriveSource.user_id.in_(visible_ids))
+        .filter(
+            (ExternalDriveSource.created_by_user_id.in_(visible_ids))
+            | (
+                ExternalDriveSource.created_by_user_id.is_(None)
+                & ExternalDriveSource.user_id.in_(visible_ids)
+            )
+        )
         .count()
     ) if visible_ids else 0
 
     recent_uploads = [
         {
             "id": u.id,
+            "user_id": u.user_id,
+            "uploaded_by_name": user_map[u.user_id].full_name if u.user_id in user_map else "Team Member",
+            "uploaded_by_email": user_map[u.user_id].email if u.user_id in user_map else "",
             "file_name": u.file_name,
             "source_type": u.source_type,
             "total_records": int(u.total_records or 0),
@@ -275,14 +322,16 @@ def get_analysis_overview(
             "status": u.status,
             "created_at": u.created_at.isoformat() if u.created_at else None,
         }
-        for u in uploads[:6]
+        for u in uploads[:10]
     ]
 
     last_analyzed_at = uploads[0].created_at.isoformat() if uploads[0].created_at else None
+    is_admin = actor_access.role == "admin"
 
     return {
         "has_data": True,
         "range": clean_range,
+        "target_user_id": target_user_id,
         "health_score": health_score,
         "health_label": _health_label(health_score),
         "takeaway": _build_takeaway(
@@ -315,7 +364,16 @@ def get_analysis_overview(
         },
         "issues_by_type": issues_by_type,
         "volume_series": volume_series,
-        "findings": [_serialize_finding(f) for f in findings_rows[:100]],
+        "findings": [
+            _serialize_finding(
+                f,
+                upload_owner_map=upload_owner_map,
+                user_map=user_map,
+                actor_id=actor_id,
+                actor_is_admin=is_admin,
+            )
+            for f in findings_rows[:100]
+        ],
         "recent_uploads": recent_uploads,
     }
 
@@ -326,13 +384,28 @@ def list_findings(
     severity: Optional[str] = Query(default=None),
     finding_status: Optional[str] = Query(default=None, alias="status"),
     search: Optional[str] = Query(default=None),
+    target_user_id: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     actor_id = get_actor_user_id(request)
-    require_permission(actor_id, "view_logs", db)
+    actor_access = require_permission(actor_id, "view_logs", db)
     owner_id = get_workspace_owner_id(actor_id, db)
+    visible_ids = get_visible_user_ids(actor_id, db, target_user_id=target_user_id)
 
-    query = db.query(TelemetryFinding).filter(TelemetryFinding.owner_id == owner_id)
+    visible_uploads = (
+        db.query(IngestionUpload.id, IngestionUpload.user_id)
+        .filter(IngestionUpload.user_id.in_(visible_ids))
+        .all()
+    ) if visible_ids else []
+    visible_upload_ids = [int(r[0]) for r in visible_uploads]
+    upload_owner_map = {int(r[0]): int(r[1]) for r in visible_uploads}
+    if not visible_upload_ids:
+        return {"findings": []}
+
+    query = db.query(TelemetryFinding).filter(
+        TelemetryFinding.owner_id == owner_id,
+        TelemetryFinding.upload_id.in_(visible_upload_ids),
+    )
     if severity and severity.lower() != "all":
         query = query.filter(TelemetryFinding.severity == severity)
     if finding_status and finding_status.lower() != "all":
@@ -347,7 +420,26 @@ def list_findings(
         )
 
     rows = query.order_by(TelemetryFinding.detected_at.desc(), TelemetryFinding.id.desc()).limit(200).all()
-    return {"findings": [_serialize_finding(r) for r in rows]}
+    user_ids = set(upload_owner_map.values()) | {
+        int(r.resolved_by_user_id) for r in rows if r.resolved_by_user_id is not None
+    }
+    user_map = (
+        {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
+        if user_ids
+        else {}
+    )
+    return {
+        "findings": [
+            _serialize_finding(
+                r,
+                upload_owner_map=upload_owner_map,
+                user_map=user_map,
+                actor_id=actor_id,
+                actor_is_admin=(actor_access.role == "admin"),
+            )
+            for r in rows
+        ]
+    }
 
 
 @router.patch("/findings/{finding_id}")
@@ -358,7 +450,7 @@ def update_finding_status(
     db: Session = Depends(get_db),
 ):
     actor_id = get_actor_user_id(request)
-    require_permission(actor_id, "view_logs", db)
+    actor_access = require_permission(actor_id, "view_logs", db)
     owner_id = get_workspace_owner_id(actor_id, db)
 
     next_status = payload.status.strip().capitalize()
@@ -376,7 +468,40 @@ def update_finding_status(
     if not finding:
         raise HTTPException(status_code=404, detail="Finding not found.")
 
+    upload = (
+        db.query(IngestionUpload).filter(IngestionUpload.id == finding.upload_id).first()
+        if finding.upload_id is not None
+        else None
+    )
+    record_owner_id = upload.user_id if upload else owner_id
+    if not can_modify_user_record(actor_id, record_owner_id, db):
+        raise HTTPException(
+            status_code=403,
+            detail="Read-only access: only the owner or company Admin can update this issue.",
+        )
+
     finding.status = next_status
+    if next_status == "Resolved":
+        finding.resolved_by_user_id = actor_id
+        finding.resolved_at = datetime.now(timezone.utc)
+    else:
+        finding.resolved_by_user_id = None
+        finding.resolved_at = None
     db.commit()
     db.refresh(finding)
-    return {"message": f"Marked as {next_status}.", "finding": _serialize_finding(finding)}
+
+    user_ids = {int(record_owner_id)}
+    if finding.resolved_by_user_id:
+        user_ids.add(int(finding.resolved_by_user_id))
+    user_map = {u.id: u for u in db.query(User).filter(User.id.in_(user_ids)).all()}
+
+    return {
+        "message": f"Marked as {next_status}.",
+        "finding": _serialize_finding(
+            finding,
+            upload_owner_map={int(finding.upload_id): int(record_owner_id)} if finding.upload_id else {},
+            user_map=user_map,
+            actor_id=actor_id,
+            actor_is_admin=(actor_access.role == "admin"),
+        ),
+    }

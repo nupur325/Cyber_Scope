@@ -9,6 +9,8 @@ from tests.test_helpers import api_json, api_raw, build_multipart, register_and_
 
 class TestReportsApi(unittest.TestCase):
     def test_archive_upload_preview_and_delete_report(self):
+        # Register a placeholder first so this test always runs as a company Admin (not root super_admin)
+        register_and_login("Root Placeholder", f"rep_root_{uuid.uuid4().hex[:8]}@cyberscope.local")
         email = f"rep_tester_{uuid.uuid4().hex[:8]}@cyberscope.local"
         _, token, _ = register_and_login("Reports Tester", email)
 
@@ -27,19 +29,33 @@ class TestReportsApi(unittest.TestCase):
         self.assertEqual(code, 201, raw)
         report_id = json.loads(raw.decode("utf-8"))["report"]["id"]
 
-        # PDF uploads should be rejected cleanly
+        # Disallowed file types (e.g., .exe) should be rejected cleanly
+        ctype_bad, body_bad = build_multipart(
+            {"report_title": "Disallowed Binary"},
+            [("file", "payload.exe", "application/octet-stream", b"MZ...")],
+        )
+        code_bad, _, _ = api_raw(
+            "POST",
+            "/api/reports/upload",
+            body=body_bad,
+            content_type=ctype_bad,
+            token=token,
+        )
+        self.assertEqual(code_bad, 400)
+
+        # PDF report uploads are supported
         ctype_pdf, body_pdf = build_multipart(
-            {"report_title": "Disallowed PDF"},
+            {"report_title": "Allowed PDF Audit"},
             [("file", "audit.pdf", "application/pdf", b"%PDF-1.4\n...")],
         )
-        code_pdf, _, _ = api_raw(
+        code_pdf, _, raw_pdf = api_raw(
             "POST",
             "/api/reports/upload",
             body=body_pdf,
             content_type=ctype_pdf,
             token=token,
         )
-        self.assertEqual(code_pdf, 400)
+        self.assertEqual(code_pdf, 201, raw_pdf)
 
         # Inline preview download returns exact archived HTML
         code_dl, dl_headers, dl_bytes = api_raw(

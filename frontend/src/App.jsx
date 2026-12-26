@@ -5,6 +5,7 @@ import Layout from './components/Layout';
 import Analysis from './pages/Analysis';
 import AnomalyVisibility from './pages/AnomalyVisibility';
 import Dashboard from './pages/Dashboard';
+import EmployeeWorkspace from './pages/EmployeeWorkspace';
 import ForgotPassword from './pages/ForgotPassword';
 import Login from './pages/Login';
 import Profile from './pages/Profile';
@@ -303,6 +304,14 @@ function App() {
             element={
               <PermissionRoute requiredPerm="admin_control">
                 <UserManagement />
+              </PermissionRoute>
+            }
+          />
+          <Route
+            path="/team/:employeeId"
+            element={
+              <PermissionRoute requiredPerm="admin_control">
+                <EmployeeWorkspace />
               </PermissionRoute>
             }
           />

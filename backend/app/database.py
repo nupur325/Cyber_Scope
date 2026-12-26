@@ -65,18 +65,25 @@ def get_db():
 
 def ensure_schema_migrations() -> None:
     """Safely apply idempotent additive column migrations on existing databases."""
+    additive_columns = [
+        ("cs_user_access", "company_name", "VARCHAR(150)"),
+        ("cs_external_sources", "created_by_user_id", "INTEGER"),
+        ("cs_findings", "resolved_by_user_id", "INTEGER"),
+        ("cs_findings", "resolved_at", "TIMESTAMP WITH TIME ZONE"),
+    ]
     with engine.begin() as conn:
         if engine.dialect.name == "sqlite":
-            cols = {
-                row[1]
-                for row in conn.execute(text("PRAGMA table_info(cs_user_access)")).fetchall()
-            }
-            if cols and "company_name" not in cols:
-                conn.execute(text("ALTER TABLE cs_user_access ADD COLUMN company_name VARCHAR(150)"))
+            for table, col, sql_type in additive_columns:
+                cols = {
+                    row[1]
+                    for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+                }
+                if cols and col not in cols:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col} {sql_type}"))
         else:
-            conn.execute(
-                text(
-                    "ALTER TABLE cs_user_access "
-                    "ADD COLUMN IF NOT EXISTS company_name VARCHAR(150)"
+            for table, col, sql_type in additive_columns:
+                conn.execute(
+                    text(
+                        f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {sql_type}"
+                    )
                 )
-            )

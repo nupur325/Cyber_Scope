@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import HTTPException, Request, status
 from sqlalchemy.orm import Session
 
-from app.models.access import SystemSetting, UserAccess
+from app.models.access import SystemSetting, UserAccess, WorkspaceShare
 from app.models.user import User
 
 VALID_ROLES = {"super_admin", "admin", "employee"}
@@ -233,28 +233,84 @@ def get_actor_user_id(request: Request) -> int:
     return int(user["id"])
 
 
-def get_visible_user_ids(actor_id: int, db: Session) -> Optional[list[int]]:
-    """Return workspace user IDs visible to actor.
+def get_company_member_ids(owner_id: int, db: Session) -> list[int]:
+    """Return the Admin ID plus all employee user IDs belonging to their company."""
+    team_rows = (
+        db.query(UserAccess.user_id)
+        .filter((UserAccess.user_id == owner_id) | (UserAccess.created_by_user_id == owner_id))
+        .all()
+    )
+    ids = {int(row[0]) for row in team_rows}
+    ids.add(int(owner_id))
+    return sorted(ids)
 
-    Super Admin is strictly isolated from client company private data and sees no tenant rows ([]).
+
+def get_shared_source_ids(viewer_user_id: int, owner_id: int, db: Session) -> list[int]:
+    """Return employee IDs whose work the Admin has shared with viewer_user_id."""
+    rows = (
+        db.query(WorkspaceShare.source_user_id)
+        .filter(
+            WorkspaceShare.owner_id == owner_id,
+            WorkspaceShare.viewer_user_id == viewer_user_id,
+        )
+        .all()
+    )
+    return sorted({int(r[0]) for r in rows})
+
+
+def get_visible_user_ids(
+    actor_id: int,
+    db: Session,
+    target_user_id: Optional[int] = None,
+) -> list[int]:
+    """Return user IDs whose work actor may view (Option 2: employee isolation + peer shares).
+
+    - super_admin: strictly [] (cannot view any client company data).
+    - admin: all company member IDs (or [target_user_id] when drilling into one employee).
+    - employee: own ID + any peers explicitly shared via cs_workspace_shares.
     """
     actor = db.query(User).filter(User.id == actor_id).first()
     if not actor:
         return [actor_id]
     access = get_or_create_user_access(actor, db)
     if access.role == "super_admin":
+        if target_user_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Privacy restriction: Super Admin cannot access client company data.",
+            )
         return []
 
     owner_id = get_workspace_owner_id(actor_id, db)
-    team_rows = (
-        db.query(UserAccess.user_id)
-        .filter((UserAccess.user_id == owner_id) | (UserAccess.created_by_user_id == owner_id))
-        .all()
-    )
-    ids = {row[0] for row in team_rows}
-    ids.add(owner_id)
-    ids.add(actor_id)
-    return list(ids)
+
+    if access.role == "admin":
+        allowed_ids = set(get_company_member_ids(owner_id, db))
+    else:
+        shared_ids = get_shared_source_ids(actor_id, owner_id, db)
+        allowed_ids = {int(actor_id), *shared_ids}
+
+    if target_user_id is not None:
+        if int(target_user_id) not in allowed_ids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have access to view this user's workspace.",
+            )
+        return [int(target_user_id)]
+
+    return sorted(allowed_ids)
+
+
+def can_modify_user_record(actor_id: int, record_user_id: int, db: Session) -> bool:
+    """Only the owning user or their company Admin can edit/delete a record (peer shares are read-only)."""
+    if int(actor_id) == int(record_user_id):
+        return True
+    actor = db.query(User).filter(User.id == actor_id).first()
+    if not actor:
+        return False
+    access = get_or_create_user_access(actor, db)
+    if access.role != "admin":
+        return False
+    return int(record_user_id) in set(get_company_member_ids(actor_id, db))
 
 
 def get_setting_bool(key: str, db: Session, default: bool = True) -> bool:
