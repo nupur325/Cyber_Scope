@@ -114,68 +114,126 @@ Project: Security Telemetry Health & Visibility Analytics
 Domain: Cybersecurity | Data Analytics | Machine Learning
 
 # Working
-Design
+## Design
 
-The application screens are being designed in Figma before development:
-Login
-Forgot Password
-Reset Password
-Dashboard
-Telemetry Upload
-Telemetry Sources
-Analysis
-Reports
+Application screens were designed in Figma and implemented in React:
+- Login, Forgot Password, Reset Password, and Account Setup Acceptance (`VerifyEmail`)
+- Home (Telemetry Health Dashboard)
+- Telemetry Sources & Data Ingestion (manual CSV/JSON upload + Google Drive/Sheets/HTTPS feeds)
+- Quality Analysis & Anomaly & Visibility
+- Reports (archive, upload, preview, download, interactive HTML/CSV/JSON export)
+- User Management (company Admin team permissions)
+- Org & Admins (Super Admin vendor console)
+- Settings & Profile
 
 
-# Development:
+# Development
 ## Frontend Development
 
-The frontend is being developed using React and Vite. 
-The project includes a shared layout, sidebar navigation, header, and separate pages for each module. Currently checking page redirection.
-Development is in progress. The frontend pages and backend features will be added and updated as the project continues.
+The frontend is built with **React 19**, **Vite 8**, **React Router 7**, **Recharts**, and **lucide-react**.
+
+- **Auth & Routing:** Protected, guest-only, permission-gated, and Super Admin-only route guards backed by `/api/auth/me` session verification and automatic refresh-token rotation (`src/utils/api.js`).
+- **Role-Based UI:**
+  - **Super Admin (Product Owner):** Dedicated **Org & Admins** console (`/org-admins`) and **Settings** (`/profile`). Telemetry, reports, and individual client employee pages are hidden and blocked.
+  - **Admin (Company Head) & Employees:** Live **Home** dashboard, **Data Ingestion**, **Quality Analysis**, **Anomaly & Visibility**, **Reports**, **Telemetry Sources**, **User Management** (when granted `admin_control`), and **Settings**.
+- **Simple, Plain-English Analytics UI:** Dynamic charts with built-in legends, 1-line health takeaway banners, color-coded severity indicators, actionable "What to check" guidance, and persisted `Mark Resolved` / `Reopen` controls.
+- **Interactive Reporting:** Generates standalone offline interactive HTML reports (plus CSV and JSON exports) from live dashboard snapshots and archives them to the backend.
+- **Remaining Frontend Item:** `TelemetrySources.jsx` currently persists registered sources in `localStorage` and can be moved to PostgreSQL next.
+
+### Frontend Checks
+```bash
+cd frontend
+npm run lint
+npm test
+npm run build
+```
 
 ## Backend Development
 
-The backend is being developed using **FastAPI (Python)**.
+The backend is built with **FastAPI (Python)** and organized into modular routers and helpers under `backend/app/`:
+- `main.py` — FastAPI app, startup migrations, primary Super Admin seeding, 60-second background auto-sync loop for external drives/feeds, JWT middleware, and CORS configuration.
+- `auth.py` & `emailer.py` — registration/login, rotating SHA-256-hashed refresh tokens, logout revocation, stateless HMAC-signed 6-digit OTP password reset, two-step email setup confirmation (`preview` → `accept`), profile updates, password changes, and SMTP mail delivery (with safe preview fallback when unconfigured).
+- `rbac.py` & `access.py` — 3-tier SaaS role hierarchy (`super_admin` → `admin` → `employee`) with strict tenant privacy isolation, company name tracking, cascade disable (disabling a company Admin disables all employees and revokes sessions), and atomic permanent company deletion.
+- `ingestion.py` — CSV/JSON/NDJSON uploads (up to 100 MB), preset Google Drive folder sync, and persistent Google Drive/Sheets/HTTPS external sources with SSRF protection and scheduled auto-sync.
+- `analyzer.py` & `analysis.py` — two-layer telemetry analysis (`pandas` + `numpy` data quality rules, Median ± IQR normal baseline, silent-source detection, and optional `scikit-learn` `IsolationForest`), plain-English findings, 0–100 Health Score, and persisted issue status toggles.
+- `reports.py` — report archiving, upload (HTML/CSV/JSON up to 10 MB), inline preview/download, and workspace-scoped deletion.
 
 ### Database Setup
 
-PostgreSQL 19 was installed and configured using pgAdmin 4.
-A database named `cyberscope_db` was created with the following structure:
-- 19 database tables
-- 159 columns
-- 19 primary keys
-- 38 foreign key relationships
+The project now uses **Neon (hosted PostgreSQL)** as the primary database, managed via SQLAlchemy ORM (`Base.metadata.create_all` plus idempotent startup schema checks via `ensure_schema_migrations()` in `backend/app/database.py`).
 
-The database includes tables for company management, user authentication, role-based permissions, telemetry sources, Google Drive integration, data ingestion, analysis, anomalies, visibility findings, and reports.
+Active SQLAlchemy tables (**9 tables**):
+| Table | Purpose |
+|---|---|
+| `cs_users` | User accounts and bcrypt password hashes |
+| `cs_user_access` | 3-tier roles, `company_name`, parent Admin link, JSON permissions, active & email-confirmation status |
+| `cs_system_settings` | Global platform rules controlled by Super Admin |
+| `cs_refresh_tokens` | Hashed refresh tokens for rotation and revocation |
+| `cs_external_sources` | Connected Google Drive, Google Sheets, and HTTPS feed configurations |
+| `cs_ingestion_uploads` | Uploaded/synced telemetry batch metadata and validation summaries |
+| `cs_telemetry_buckets` | Aggregated hourly/daily log volume, normal range bounds, and anomaly flags |
+| `cs_findings` | Plain-English quality issues, silent sources, anomalies, and `Open`/`Resolved` status |
+| `cs_reports` | Archived and uploaded HTML/CSV/JSON reports (stored as binary) |
 
 ### Database Connection
 
-The FastAPI backend was successfully connected to PostgreSQL using:
-- SQLAlchemy
-- psycopg2-binary
-- python-dotenv
+The FastAPI backend connects to Neon PostgreSQL using:
+- **SQLAlchemy** (with `pool_pre_ping=True`, `pool_recycle=300`, and `connect_timeout=15` for serverless connections)
+- **psycopg2-binary** (auto-normalizes `postgres://` and `postgresql://` URLs to `postgresql+psycopg2://` when `psycopg` v3 is not installed)
+- **python-dotenv** (loads credentials from `backend/.env` so secrets stay out of source code)
 
-The database configuration is maintained separately in a `.env` file to keep credentials out of the source code.
+If `DATABASE_URL` is unset, `database.py` falls back to a local SQLite database for isolated local use. Automated tests also run against an isolated temporary SQLite database so Neon is never touched during CI or test runs.
 
 ### Backend Testing
 
-The following API endpoints were implemented and tested successfully:
-| Endpoint | Purpose |
-|---|---|
-| `/` | Checks backend availability |
-| `/test-db` | Tests PostgreSQL connectivity |
-| `/test-tables` | Retrieves the existing database table names |
+The legacy public debug endpoints (`/test-db` and `/test-tables`) were removed because they are no longer needed and would publicly expose database metadata or error details. Backend availability is checked via `GET /`, and API docs are available at `/docs`.
 
-The `/test-tables` endpoint successfully retrieved all 19 database tables.
+Implemented API groups:
+| Prefix | Purpose |
+|---|---|
+| `/` | Backend availability health check |
+| `/api/auth/*` | Register, login, refresh, logout, OTP password reset, email verification, `/me`, profile & password management |
+| `/api/access/*` | Company/Admin onboarding, team CRUD, permissions, cascade disable, permanent delete, global settings, SMTP test, and Super Admin overview |
+| `/api/ingestion/*` | Manual CSV/JSON/NDJSON uploads, Google Drive preset sync, external source CRUD/sync, and upload history |
+| `/api/analysis/*` | Live workspace overview, health score, time-series buckets, filtered findings, and resolving/reopening issues |
+| `/api/reports/*` | Archive, upload, list, preview/download, and delete reports |
+
+Automated backend tests (`backend/tests/`):
+- `test_auth.py` — registration rules, JWT/refresh rotation, replay rejection, logout revocation, OTP reset flow
+- `test_access_rbac.py` — Super Admin privacy isolation (`403` on telemetry/reports/employees), `company_name` validation, invite acceptance lifecycle, cascade disable, and permanent company deletion
+- `test_ingestion.py` — CSV/JSON validation, malformed JSON rejection, Drive preset sync, and history
+- `test_analysis.py` — empty state, time-bucket anomalies, silent sources, quality findings, status resolution, and Super Admin `403` isolation
+- `test_reports.py` — report archiving, disallowed format rejection, inline preview, listing, and deletion
+
+```bash
+cd backend
+python -m unittest discover -s tests -p "test_*.py" -v
+```
 
 ### Current Backend Progress
 
-- PostgreSQL database setup completed.
-- Database schema and relationships verified.
-- FastAPI and PostgreSQL connection established.
-- Database session configuration implemented.
-- SQLAlchemy model package structure created.
-- SQLAlchemy model implementation is in progress.
+- Neon PostgreSQL database setup and 9-table SQLAlchemy schema completed (`ensure_schema_migrations()` handles safe additive column updates).
+- FastAPI ↔ Neon connection configured with pooling and `.env` isolation.
+- JWT authentication, rotating refresh tokens, SMTP OTP password reset, and two-step invite acceptance implemented.
+- 3-tier SaaS RBAC (`super_admin` → `admin` → `employee`) with strict tenant privacy isolation, company names, cascade disable, and atomic permanent delete implemented.
+- CSV/JSON/NDJSON ingestion, external Drive/Sheets/HTTPS sync with SSRF protection, and background auto-sync scheduler implemented.
+- Live two-layer telemetry analyzer (`pandas` + `numpy` + optional `scikit-learn` `IsolationForest`) and `/api/analysis/*` APIs implemented.
+- Report archiving, upload, inline preview/download, and deletion implemented.
+- Automated backend test suite (8 tests), frontend lint/tests/build, and GitHub Actions CI workflow (`.github/workflows/ci.yml`) configured.
+- Legacy public `/test-db` and `/test-tables` endpoints removed.
 
-Development is ongoing...
+### Running Locally
+
+**Backend** (from `backend/`):
+```bash
+.\.venv\Scripts\pip.exe install -r requirements.txt
+.\.venv\Scripts\uvicorn.exe app.main:app --reload
+```
+
+**Frontend** (from `frontend/`):
+```bash
+npm install
+npm run dev
+```
+
+Development is ongoing — next planned improvements include migrating `TelemetrySources.jsx` to PostgreSQL, adding company name editing in the Super Admin console, and finalizing demo polish.

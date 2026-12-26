@@ -21,6 +21,7 @@ from app.emailer import (
     send_smtp_test_email,
 )
 from app.models.access import RefreshToken, SystemSetting, UserAccess
+from app.models.analysis import TelemetryBucket, TelemetryFinding
 from app.models.external_source import ExternalDriveSource
 from app.models.ingestion import IngestionUpload
 from app.models.report import SecurityReport
@@ -450,6 +451,12 @@ def delete_managed_user(
         company_user_ids = [target_user.id, *emp_ids]
 
         try:
+            db.query(TelemetryBucket).filter(
+                TelemetryBucket.owner_id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
+            db.query(TelemetryFinding).filter(
+                TelemetryFinding.owner_id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
             db.query(SecurityReport).filter(
                 SecurityReport.user_id.in_(company_user_ids)
             ).delete(synchronize_session=False)
