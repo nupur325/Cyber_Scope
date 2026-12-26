@@ -20,6 +20,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import ScopeSwitcher from '../components/ScopeSwitcher';
 import { apiRequest } from '../utils/api';
 import '../styles/pages.css';
 
@@ -95,6 +96,7 @@ function getSeverityPillClass(severity) {
 
 function Analysis() {
   const navigate = useNavigate();
+  const [scopeKey, setScopeKey] = useState('all');
   const [dateRange, setDateRange] = useState('7d');
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -102,13 +104,17 @@ function Analysis() {
   const [showAll, setShowAll] = useState(false);
   const [updatingId, setUpdatingId] = useState(null);
 
-  const loadOverview = useCallback(async (rangeVal) => {
+  const targetUserId = scopeKey && scopeKey !== 'all' ? Number(scopeKey) : null;
+  const userQueryParam = targetUserId ? `&target_user_id=${targetUserId}` : '';
+
+  const loadOverview = useCallback(async (rangeVal, uParam) => {
     setLoading(true);
     setError('');
     try {
-      const data = await apiRequest(`/api/analysis/overview?range=${encodeURIComponent(rangeVal)}`, {
-        auth: true,
-      });
+      const data = await apiRequest(
+        `/api/analysis/overview?range=${encodeURIComponent(rangeVal)}${uParam || ''}`,
+        { auth: true },
+      );
       setOverview(data);
     } catch (err) {
       setError(err.message || 'Could not load quality analysis.');
@@ -119,7 +125,10 @@ function Analysis() {
 
   useEffect(() => {
     let ignore = false;
-    apiRequest(`/api/analysis/overview?range=${encodeURIComponent(dateRange)}`, { auth: true })
+    apiRequest(
+      `/api/analysis/overview?range=${encodeURIComponent(dateRange)}${userQueryParam}`,
+      { auth: true },
+    )
       .then((data) => {
         if (!ignore) setOverview(data);
       })
@@ -132,7 +141,7 @@ function Analysis() {
     return () => {
       ignore = true;
     };
-  }, [dateRange]);
+  }, [dateRange, userQueryParam]);
 
   const handleToggleIssue = async (finding) => {
     const nextStatus = finding.status === 'Open' ? 'Resolved' : 'Open';
@@ -144,7 +153,7 @@ function Analysis() {
         auth: true,
         body: { status: nextStatus },
       });
-      await loadOverview(dateRange);
+      await loadOverview(dateRange, userQueryParam);
     } catch (err) {
       setError(err.message || 'Could not update issue status.');
     } finally {
@@ -185,18 +194,22 @@ function Analysis() {
           </p>
         </div>
 
-        <label className="date-select-wrap" aria-label="Select analysis time range">
-          <Calendar size={17} aria-hidden="true" />
-          <select
-            className="date-select-control"
-            value={dateRange}
-            onChange={(e) => setDateRange(e.target.value)}
-          >
-            <option value="24h">Last 24 Hours</option>
-            <option value="7d">Last 7 Days</option>
-            <option value="30d">Last 30 Days</option>
-          </select>
-        </label>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <ScopeSwitcher value={scopeKey} onChange={setScopeKey} />
+
+          <label className="date-select-wrap" aria-label="Select analysis time range">
+            <Calendar size={17} aria-hidden="true" />
+            <select
+              className="date-select-control"
+              value={dateRange}
+              onChange={(e) => setDateRange(e.target.value)}
+            >
+              <option value="24h">Last 24 Hours</option>
+              <option value="7d">Last 7 Days</option>
+              <option value="30d">Last 30 Days</option>
+            </select>
+          </label>
+        </div>
       </div>
 
       {error && (
@@ -432,9 +445,21 @@ function Analysis() {
                             {item.category}
                           </div>
                         </td>
-                        <td>{item.source_name}</td>
+                        <td>
+                          <div>{item.source_name}</div>
+                          {item.uploaded_by_name && (
+                            <div style={{ fontSize: '11.5px', color: '#64748b' }}>
+                              By {item.uploaded_by_name}
+                            </div>
+                          )}
+                        </td>
                         <td style={{ maxWidth: '340px', fontSize: '13px', color: '#334155' }}>
-                          {item.recommendation}
+                          <div>{item.recommendation}</div>
+                          {item.resolved_by_name && (
+                            <div style={{ fontSize: '11.5px', color: '#047857', marginTop: '2px' }}>
+                              Resolved by {item.resolved_by_name}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <span className={`cs-pill ${getSeverityPillClass(item.severity)}`}>
@@ -452,15 +477,19 @@ function Analysis() {
                           </span>
                         </td>
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                          <button
-                            type="button"
-                            className="btn-outline-soft"
-                            style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                            disabled={updatingId === item.id}
-                            onClick={() => handleToggleIssue(item)}
-                          >
-                            {item.status === 'Open' ? 'Mark Resolved' : 'Reopen'}
-                          </button>
+                          {item.can_resolve === false ? (
+                            <span style={{ fontSize: '12px', color: '#64748b' }}>Read-only</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn-outline-soft"
+                              style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
+                              disabled={updatingId === item.id}
+                              onClick={() => handleToggleIssue(item)}
+                            >
+                              {item.status === 'Open' ? 'Mark Resolved' : 'Reopen'}
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))

@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   CheckCircle2,
   Copy,
   Edit3,
+  Eye,
   Mail,
   Plus,
   Send,
+  Share2,
   Shield,
   UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import { AccountStatusPill, SetupStatusPills } from '../components/AccountStatusPills';
+import ShareWorkModal from '../components/ShareWorkModal';
 import {
   apiRequest,
   formatRoleLabel,
@@ -29,11 +33,16 @@ const DEFAULT_PERMS = {
 };
 
 function UserManagement() {
+  const navigate = useNavigate();
   const currentUser = getStoredUser();
   const actorRole = getUserRole(currentUser);
   const isSuperAdmin = actorRole === 'super_admin';
+  const isCompanyAdmin = actorRole === 'admin';
 
   const [members, setMembers] = useState([]);
+  const [teamSummaryMap, setTeamSummaryMap] = useState({});
+  const [teamEmployees, setTeamEmployees] = useState([]);
+  const [shareTarget, setShareTarget] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -58,23 +67,49 @@ function UserManagement() {
   const fetchMembers = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await apiRequest('/api/access/users', { auth: true });
+      const [data, teamRes] = await Promise.all([
+        apiRequest('/api/access/users', { auth: true }),
+        isCompanyAdmin
+          ? apiRequest('/api/access/team-summary', { auth: true }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setMembers(Array.isArray(data?.users) ? data.users : []);
+      if (teamRes && Array.isArray(teamRes.employees)) {
+        setTeamEmployees(teamRes.employees);
+        const map = {};
+        teamRes.employees.forEach((emp) => {
+          map[emp.id] = emp;
+        });
+        setTeamSummaryMap(map);
+      }
     } catch (err) {
       setError(err.message || 'Could not load workspace accounts.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isCompanyAdmin]);
 
   useEffect(() => {
     let ignore = false;
 
     async function loadInitialMembers() {
       try {
-        const data = await apiRequest('/api/access/users', { auth: true });
+        const [data, teamRes] = await Promise.all([
+          apiRequest('/api/access/users', { auth: true }),
+          isCompanyAdmin
+            ? apiRequest('/api/access/team-summary', { auth: true }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
         if (!ignore) {
           setMembers(Array.isArray(data?.users) ? data.users : []);
+          if (teamRes && Array.isArray(teamRes.employees)) {
+            setTeamEmployees(teamRes.employees);
+            const map = {};
+            teamRes.employees.forEach((emp) => {
+              map[emp.id] = emp;
+            });
+            setTeamSummaryMap(map);
+          }
         }
       } catch (err) {
         if (!ignore) {
@@ -91,7 +126,7 @@ function UserManagement() {
     return () => {
       ignore = true;
     };
-  }, []);
+  }, [isCompanyAdmin]);
 
   const handleOpenCreateModal = () => {
     setFormError('');
@@ -438,12 +473,38 @@ function UserManagement() {
                     member.role !== 'super_admin' &&
                     (isSuperAdmin || member.role === 'employee');
 
+                  const summary = teamSummaryMap[member.id];
+                  const sharedCount = summary?.shared_with?.length || 0;
+
                   return (
                     <tr key={member.id}>
                       <td>
-                        <div style={{ fontWeight: 600 }}>{member.full_name}</div>
+                        <div style={{ fontWeight: 600 }}>
+                          {isCompanyAdmin && member.role === 'employee' ? (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/team/${member.id}`)}
+                              style={{
+                                border: 'none',
+                                background: 'transparent',
+                                padding: 0,
+                                font: 'inherit',
+                                fontWeight: 700,
+                                color: '#1d4ed8',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              {member.full_name}
+                            </button>
+                          ) : (
+                            member.full_name
+                          )}
+                        </div>
                         <div style={{ fontSize: '12px', color: '#64748b' }}>
-                          Added by {member.created_by_name || 'System Root'}
+                          {summary
+                            ? `${summary.uploads_count} upload${summary.uploads_count === 1 ? '' : 's'} · ${summary.reports_count} report${summary.reports_count === 1 ? '' : 's'}${sharedCount > 0 ? ` · Shared with ${sharedCount}` : ''}`
+                            : `Added by ${member.created_by_name || 'System Root'}`}
                         </div>
                       </td>
                       <td>{member.email}</td>
@@ -488,6 +549,28 @@ function UserManagement() {
                       <td>
                         {canManageRow ? (
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                            {isCompanyAdmin && member.role === 'employee' && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="table-icon-btn"
+                                  title="View employee work"
+                                  aria-label={`View work for ${member.full_name}`}
+                                  onClick={() => navigate(`/team/${member.id}`)}
+                                >
+                                  <Eye size={15} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="table-icon-btn"
+                                  title="Share work with other employees"
+                                  aria-label={`Share work for ${member.full_name}`}
+                                  onClick={() => setShareTarget(summary || { ...member, shared_with: [] })}
+                                >
+                                  <Share2 size={15} />
+                                </button>
+                              </>
+                            )}
                             {member.role === 'employee' && (
                               <button
                                 type="button"
@@ -537,6 +620,18 @@ function UserManagement() {
       </section>
 
       {/* Register Admin / Employee Modal */}
+      {shareTarget && (
+        <ShareWorkModal
+          sourceEmployee={shareTarget}
+          allEmployees={teamEmployees}
+          onClose={() => setShareTarget(null)}
+          onSaved={(_viewers, msg) => {
+            setSuccess(msg);
+            fetchMembers();
+          }}
+        />
+      )}
+
       {createOpen && (
         <div
           className="confirm-modal-backdrop"
