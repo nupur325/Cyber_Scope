@@ -7,7 +7,6 @@ import jwt
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 
 from app.access import router as access_router
 from app.analysis import router as analysis_router
@@ -24,6 +23,7 @@ from app.models import (  # noqa: F401 - ensures all tables are registered
     TelemetryFinding,
     User,
     UserAccess,
+    WorkspaceShare,
 )
 from app.rbac import ensure_primary_super_admin
 from app.reports import router as reports_router
@@ -79,8 +79,6 @@ app = FastAPI(
 
 PUBLIC_PATHS = {
     "/",
-    "/test-db",
-    "/test-tables",
     "/docs",
     "/redoc",
     "/openapi.json",
@@ -178,56 +176,3 @@ def home():
         "message": "Welcome to CyberScope API",
         "status": "Backend is running",
     }
-
-
-@app.get("/test-db")
-def test_database():
-    try:
-        with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
-
-        return {
-            "status": "success",
-            "message": "Database connected successfully!",
-        }
-
-    except Exception as e:
-        return {
-            "status": "error",
-            "message": str(e),
-        }
-
-
-@app.get("/test-tables")
-def test_tables():
-    try:
-        with engine.connect() as connection:
-            if engine.dialect.name == "sqlite":
-                result = connection.execute(
-                    text("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
-                )
-            else:
-                result = connection.execute(
-                    text(
-                        """
-                        SELECT table_name
-                        FROM information_schema.tables
-                        WHERE table_schema = 'public'
-                        ORDER BY table_name
-                        """
-                    )
-                )
-
-            tables = [row[0] for row in result]
-
-        return {
-            "status": "success",
-            "table_count": len(tables),
-            "tables": tables,
-        }
-
-    except Exception as e:
-        return {
-            "status": "error",
-            "message": str(e),
-        }

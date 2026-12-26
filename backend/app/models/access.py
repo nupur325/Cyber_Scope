@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from app.database import Base
 
 
@@ -60,6 +60,45 @@ class RefreshToken(Base):
     remember_me = Column(Boolean, nullable=False, default=False)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     revoked_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+
+class WorkspaceShare(Base):
+    """Grants one employee read-only visibility into another employee's work inside the same company."""
+
+    __tablename__ = "cs_workspace_shares"
+    __table_args__ = (
+        UniqueConstraint("source_user_id", "viewer_user_id", name="uq_cs_workspace_share_pair"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    owner_id = Column(
+        Integer,
+        ForeignKey("cs_users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    source_user_id = Column(
+        Integer,
+        ForeignKey("cs_users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    viewer_user_id = Column(
+        Integer,
+        ForeignKey("cs_users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    granted_by_user_id = Column(
+        Integer,
+        ForeignKey("cs_users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
