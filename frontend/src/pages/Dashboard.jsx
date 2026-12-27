@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCircle2, ChevronDown, CloudUpload, ExternalLink } from 'lucide-react';
 import ExportReportModal from '../components/ExportReportModal';
+import ScopeSwitcher from '../components/ScopeSwitcher';
 import SeverityIndicator from '../components/SeverityIndicator';
 import TelemetryVolumeChart from '../components/TelemetryVolumeChart';
 import { TIME_RANGE_OPTIONS } from '../data/dashboardData';
-import { apiRequest } from '../utils/api';
-import { buildDashboardSnapshot } from '../utils/dashboardSnapshot';
+import { apiRequest, getUserRole } from '../utils/api';
 import { openBlobInNewTab } from '../utils/reportGenerator';
 import '../styles/dashboard.css';
 import '../styles/pages.css';
@@ -20,26 +20,34 @@ function getBannerTone(overview) {
 
 function Dashboard() {
   const navigate = useNavigate();
+  const isCompanyAdmin = getUserRole() === 'admin';
 
+  const [scopeKey, setScopeKey] = useState('all');
   const [timeRange, setTimeRange] = useState('7d');
   const [rangeMenuOpen, setRangeMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [exportBanner, setExportBanner] = useState(null);
   const [overview, setOverview] = useState(null);
+  const [teamEmployees, setTeamEmployees] = useState([]);
   const [dbUploads, setDbUploads] = useState([]);
-  const [externalSources, setExternalSources] = useState([]);
   const [loading, setLoading] = useState(true);
   const rangeMenuRef = useRef(null);
+
+  const targetUserId = scopeKey && scopeKey !== 'all' ? Number(scopeKey) : null;
+  const userQueryParam = targetUserId ? `&target_user_id=${targetUserId}` : '';
+  const historyQuery = targetUserId ? `?target_user_id=${targetUserId}` : '';
 
   useEffect(() => {
     let ignore = false;
     Promise.allSettled([
-      apiRequest(`/api/analysis/overview?range=${encodeURIComponent(timeRange)}`, { auth: true }),
-      apiRequest('/api/ingestion/history', { auth: true }),
-      apiRequest('/api/ingestion/external-sources', { auth: true }),
+      apiRequest(`/api/analysis/overview?range=${encodeURIComponent(timeRange)}${userQueryParam}`, { auth: true }),
+      apiRequest(`/api/ingestion/history${historyQuery}`, { auth: true }),
+      isCompanyAdmin
+        ? apiRequest('/api/access/team-summary', { auth: true })
+        : Promise.resolve(null),
     ])
-      .then(([overviewRes, uploadsRes, sourcesRes]) => {
+      .then(([overviewRes, uploadsRes, teamRes]) => {
         if (ignore) return;
         if (overviewRes.status === 'fulfilled' && overviewRes.value) {
           setOverview(overviewRes.value);
@@ -47,8 +55,8 @@ function Dashboard() {
         if (uploadsRes.status === 'fulfilled' && Array.isArray(uploadsRes.value?.uploads)) {
           setDbUploads(uploadsRes.value.uploads);
         }
-        if (sourcesRes.status === 'fulfilled' && Array.isArray(sourcesRes.value?.sources)) {
-          setExternalSources(sourcesRes.value.sources);
+        if (teamRes.status === 'fulfilled' && Array.isArray(teamRes.value?.employees)) {
+          setTeamEmployees(teamRes.value.employees);
         }
       })
       .finally(() => {
@@ -57,7 +65,7 @@ function Dashboard() {
     return () => {
       ignore = true;
     };
-  }, [timeRange]);
+  }, [timeRange, userQueryParam, historyQuery, isCompanyAdmin]);
 
   useEffect(() => {
     if (!rangeMenuOpen) {
@@ -125,6 +133,7 @@ function Dashboard() {
       : dbUploads.slice(0, 5);
     return list.map((item) => ({
       file: item.file_name,
+      uploadedBy: item.uploaded_by_name || '',
       records: Number(item.total_records || 0).toLocaleString(),
       rejected: Number(item.records_rejected || 0).toLocaleString(),
       hasHighRejection:
@@ -173,33 +182,6 @@ function Dashboard() {
     [overview, stats],
   );
 
-  const dashboardSnapshot = useMemo(
-    () =>
-      buildDashboardSnapshot({
-        activeRange: timeRange,
-        searchQuery,
-        dataByRange: overview?.has_data
-          ? {
-              [timeRange]: {
-                metrics: liveMetrics,
-                volumeSeries: overview.volume_series || [],
-              },
-            }
-          : undefined,
-        recentFindings: (overview?.findings || []).map((f) => ({
-          id: `F-${f.id}`,
-          detected: f.detected_at ? new Date(f.detected_at).toLocaleString() : 'Recent',
-          finding: f.title,
-          source: f.source_name,
-          severity: f.severity,
-          status: f.status,
-        })),
-        dbUploads,
-        externalSources,
-      }),
-    [timeRange, searchQuery, overview, liveMetrics, dbUploads, externalSources],
-  );
-
   const issuesByType = Array.isArray(overview?.issues_by_type) ? overview.issues_by_type : [];
   const maxIssueCount = Math.max(...issuesByType.map((b) => b.count), 1);
 
@@ -212,6 +194,8 @@ function Dashboard() {
         </div>
 
         <div className="dashboard-controls">
+          <ScopeSwitcher value={scopeKey} onChange={setScopeKey} />
+
           <input
             type="search"
             className="dashboard-search"
@@ -322,6 +306,61 @@ function Dashboard() {
         </div>
       )}
 
+      {isCompanyAdmin && teamEmployees.length > 0 && scopeKey === 'all' && (
+        <section className="panel-card" aria-label="Team employee workspaces" style={{ padding: '16px 18px' }}>
+          <div className="panel-header" style={{ marginBottom: '12px' }}>
+            <h2 className="panel-title">Team Workspaces ({teamEmployees.length} Employees)</h2>
+            <button
+              type="button"
+              className="panel-action-link"
+              onClick={() => navigate('/users')}
+            >
+              Manage &amp; Share
+            </button>
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+              gap: '12px',
+            }}
+          >
+            {teamEmployees.map((emp) => {
+              const sharedCnt = emp.shared_with?.length || 0;
+              return (
+                <button
+                  key={emp.id}
+                  type="button"
+                  onClick={() => navigate(`/team/${emp.id}`)}
+                  style={{
+                    textAlign: 'left',
+                    border: '1px solid #d7e2f4',
+                    borderRadius: '10px',
+                    backgroundColor: '#f8fbff',
+                    padding: '12px 14px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: '14px', color: '#0f172a' }}>
+                    {emp.full_name}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#64748b' }}>
+                    {emp.uploads_count} upload{emp.uploads_count === 1 ? '' : 's'} &middot;{' '}
+                    {emp.resolved_issues} resolved &middot; {emp.reports_count} report{emp.reports_count === 1 ? '' : 's'}
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: sharedCnt > 0 ? '#1d4ed8' : '#64748b', fontWeight: 600 }}>
+                    {sharedCnt > 0 ? `Shared with ${sharedCnt} peer${sharedCnt === 1 ? '' : 's'}` : 'Click to inspect work →'}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
       {!loading && overview && !overview.has_data ? (
         <section className="simple-empty-state">
           <CloudUpload size={38} color="#166bf1" aria-hidden="true" />
@@ -424,6 +463,7 @@ function Dashboard() {
                               <div style={{ fontWeight: 600 }}>{item.title}</div>
                               <div style={{ fontSize: '12px', color: '#64748b' }}>
                                 {item.recommendation}
+                                {item.uploaded_by_name ? ` · By ${item.uploaded_by_name}` : ''}
                               </div>
                             </td>
                             <td className="mono-cell">{item.source_name}</td>
@@ -508,7 +548,14 @@ function Dashboard() {
                       ) : (
                         displayedImports.map((item, idx) => (
                           <tr key={`${item.file}-${idx}`}>
-                            <td className="mono-cell">{item.file}</td>
+                            <td className="mono-cell">
+                              <div>{item.file}</div>
+                              {item.uploadedBy && (
+                                <div style={{ fontSize: '11.5px', color: '#64748b', fontFamily: 'inherit' }}>
+                                  by {item.uploadedBy}
+                                </div>
+                              )}
+                            </td>
                             <td className="num-col">{item.records}</td>
                             <td
                               className={
@@ -532,7 +579,9 @@ function Dashboard() {
       {exportModalOpen && (
         <ExportReportModal
           onClose={() => setExportModalOpen(false)}
-          dashboardSnapshot={dashboardSnapshot}
+          timeRange={timeRange}
+          targetUserId={targetUserId}
+          uploads={overview?.recent_uploads || dbUploads}
           onExportComplete={(info) => setExportBanner(info)}
         />
       )}

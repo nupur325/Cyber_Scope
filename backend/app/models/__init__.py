@@ -1,4 +1,4 @@
-from app.models.access import RefreshToken, SystemSetting, UserAccess
+from app.models.access import RefreshToken, SystemSetting, UserAccess, WorkspaceShare
 from app.models.analysis import TelemetryBucket, TelemetryFinding
 from app.models.external_source import ExternalDriveSource
 from app.models.ingestion import IngestionUpload
@@ -11,6 +11,7 @@ __all__ = [
     "UserAccess",
     "SystemSetting",
     "RefreshToken",
+    "WorkspaceShare",
     "ExternalDriveSource",
     "SecurityReport",
     "TelemetryBucket",

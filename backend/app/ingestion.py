@@ -21,7 +21,13 @@ from app.database import get_db
 from app.models.analysis import TelemetryBucket, TelemetryFinding
 from app.models.external_source import ExternalDriveSource
 from app.models.ingestion import IngestionUpload
-from app.rbac import get_visible_user_ids, get_workspace_owner_id, require_permission
+from app.models.user import User
+from app.rbac import (
+    can_modify_user_record,
+    get_visible_user_ids,
+    get_workspace_owner_id,
+    require_permission,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -98,7 +104,14 @@ def get_authenticated_user_id(request: Request) -> int:
     return int(user["id"])
 
 
-def serialize_upload(item: IngestionUpload) -> dict:
+def _load_user_map(db: Session, user_ids: set[int]) -> dict[int, User]:
+    clean_ids = {int(uid) for uid in user_ids if uid is not None}
+    if not clean_ids:
+        return {}
+    return {u.id: u for u in db.query(User).filter(User.id.in_(clean_ids)).all()}
+
+
+def serialize_upload(item: IngestionUpload, user_map: Optional[dict[int, User]] = None) -> dict:
     summary = {}
     if item.validation_summary:
         try:
@@ -106,8 +119,13 @@ def serialize_upload(item: IngestionUpload) -> dict:
         except json.JSONDecodeError:
             summary = {}
 
+    owner = (user_map or {}).get(item.user_id)
     return {
         "id": item.id,
+        "user_id": item.user_id,
+        "uploaded_by_user_id": item.user_id,
+        "uploaded_by_name": owner.full_name if owner else "Team Member",
+        "uploaded_by_email": owner.email if owner else "",
         "file_name": item.file_name,
         "file_format": item.file_format,
         "file_size_bytes": item.file_size_bytes,
@@ -122,13 +140,21 @@ def serialize_upload(item: IngestionUpload) -> dict:
     }
 
 
-def serialize_external_source(src: ExternalDriveSource) -> dict:
+def serialize_external_source(
+    src: ExternalDriveSource,
+    user_map: Optional[dict[int, User]] = None,
+) -> dict:
+    creator_id = src.created_by_user_id or src.user_id
+    creator = (user_map or {}).get(creator_id)
     return {
         "id": src.id,
         "name": src.name,
         "provider": src.provider,
         "source_target": src.source_target,
         "file_name": src.file_name,
+        "added_by_user_id": creator_id,
+        "added_by_name": creator.full_name if creator else "Team Member",
+        "added_by_email": creator.email if creator else "",
         "auto_sync_enabled": bool(src.auto_sync_enabled),
         "sync_interval_minutes": int(src.sync_interval_minutes),
         "last_sync_status": src.last_sync_status,
@@ -610,17 +636,32 @@ def sync_from_google_drive(
 
 
 @router.get("/external-sources")
-def list_external_sources(request: Request, db: Session = Depends(get_db)):
+def list_external_sources(
+    request: Request,
+    target_user_id: Optional[int] = Query(default=None),
+    db: Session = Depends(get_db),
+):
     user_id = get_authenticated_user_id(request)
     require_permission(user_id, "view_logs", db)
 
-    visible_ids = get_visible_user_ids(user_id, db)
-    query = db.query(ExternalDriveSource)
-    if visible_ids is not None:
-        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
+    visible_ids = get_visible_user_ids(user_id, db, target_user_id=target_user_id)
+    if not visible_ids:
+        return {"sources": []}
 
-    items = query.order_by(ExternalDriveSource.created_at.desc(), ExternalDriveSource.id.desc()).all()
-    return {"sources": [serialize_external_source(item) for item in items]}
+    items = (
+        db.query(ExternalDriveSource)
+        .filter(
+            (ExternalDriveSource.created_by_user_id.in_(visible_ids))
+            | (
+                ExternalDriveSource.created_by_user_id.is_(None)
+                & ExternalDriveSource.user_id.in_(visible_ids)
+            )
+        )
+        .order_by(ExternalDriveSource.created_at.desc(), ExternalDriveSource.id.desc())
+        .all()
+    )
+    user_map = _load_user_map(db, {(s.created_by_user_id or s.user_id) for s in items})
+    return {"sources": [serialize_external_source(item, user_map) for item in items]}
 
 
 @router.post("/external-sources", status_code=status.HTTP_201_CREATED)
@@ -654,6 +695,7 @@ def create_external_source(
     owner_id = get_workspace_owner_id(user_id, db)
     src = ExternalDriveSource(
         user_id=owner_id,
+        created_by_user_id=user_id,
         name=name[:150],
         provider=provider,
         source_target=source_target,
@@ -667,9 +709,10 @@ def create_external_source(
     db.commit()
     db.refresh(src)
 
+    user_map = _load_user_map(db, {user_id})
     return {
         "message": f"Connected '{src.name}' successfully.",
-        "source": serialize_external_source(src),
+        "source": serialize_external_source(src, user_map),
     }
 
 
@@ -683,14 +726,18 @@ def update_external_source(
     user_id = get_authenticated_user_id(request)
     require_permission(user_id, "edit_logs", db)
 
-    visible_ids = get_visible_user_ids(user_id, db)
-    query = db.query(ExternalDriveSource).filter(ExternalDriveSource.id == source_id)
-    if visible_ids is not None:
-        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
-
-    src = query.first()
+    src = (
+        db.query(ExternalDriveSource)
+        .filter(ExternalDriveSource.id == source_id)
+        .first()
+    )
     if not src:
         raise HTTPException(status_code=404, detail="Connected drive/source not found.")
+    if not can_modify_user_record(user_id, src.created_by_user_id or src.user_id, db):
+        raise HTTPException(
+            status_code=403,
+            detail="Read-only access: only the creator or company Admin can update this source.",
+        )
 
     if payload.auto_sync_enabled is not None:
         src.auto_sync_enabled = bool(payload.auto_sync_enabled)
@@ -747,14 +794,18 @@ def sync_external_source_now(
     user_id = get_authenticated_user_id(request)
     require_permission(user_id, "edit_logs", db)
 
-    visible_ids = get_visible_user_ids(user_id, db)
-    query = db.query(ExternalDriveSource).filter(ExternalDriveSource.id == source_id)
-    if visible_ids is not None:
-        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
-
-    src = query.first()
+    src = (
+        db.query(ExternalDriveSource)
+        .filter(ExternalDriveSource.id == source_id)
+        .first()
+    )
     if not src:
         raise HTTPException(status_code=404, detail="Connected drive/source not found.")
+    if not can_modify_user_record(user_id, src.created_by_user_id or src.user_id, db):
+        raise HTTPException(
+            status_code=403,
+            detail="Read-only access: only the creator or company Admin can update this source.",
+        )
 
     record = sync_single_external_source(src, db, actor_user_id=user_id)
     db.refresh(src)
@@ -775,14 +826,18 @@ def delete_external_source(
     user_id = get_authenticated_user_id(request)
     require_permission(user_id, "edit_logs", db)
 
-    visible_ids = get_visible_user_ids(user_id, db)
-    query = db.query(ExternalDriveSource).filter(ExternalDriveSource.id == source_id)
-    if visible_ids is not None:
-        query = query.filter(ExternalDriveSource.user_id.in_(visible_ids))
-
-    src = query.first()
+    src = (
+        db.query(ExternalDriveSource)
+        .filter(ExternalDriveSource.id == source_id)
+        .first()
+    )
     if not src:
         raise HTTPException(status_code=404, detail="Connected drive/source not found.")
+    if not can_modify_user_record(user_id, src.created_by_user_id or src.user_id, db):
+        raise HTTPException(
+            status_code=403,
+            detail="Read-only access: only the creator or company Admin can update this source.",
+        )
 
     db.delete(src)
     db.commit()
@@ -795,16 +850,18 @@ def get_ingestion_history(
     source: Optional[str] = Query(default=None),
     upload_status: Optional[str] = Query(default=None, alias="status"),
     search: Optional[str] = Query(default=None),
+    target_user_id: Optional[int] = Query(default=None),
     limit: Optional[int] = Query(default=None, ge=1, le=200),
     db: Session = Depends(get_db),
 ):
     user_id = get_authenticated_user_id(request)
     require_permission(user_id, "view_logs", db)
 
-    visible_ids = get_visible_user_ids(user_id, db)
-    query = db.query(IngestionUpload)
-    if visible_ids is not None:
-        query = query.filter(IngestionUpload.user_id.in_(visible_ids))
+    visible_ids = get_visible_user_ids(user_id, db, target_user_id=target_user_id)
+    if not visible_ids:
+        return {"uploads": [], "folders": list(DRIVE_FOLDER_PRESETS.keys())}
+
+    query = db.query(IngestionUpload).filter(IngestionUpload.user_id.in_(visible_ids))
 
     if source and source.lower() != "all":
         query = query.filter(IngestionUpload.source_type == source)
@@ -822,8 +879,9 @@ def get_ingestion_history(
         query = query.limit(limit)
 
     items = query.all()
+    user_map = _load_user_map(db, {u.user_id for u in items})
     return {
-        "uploads": [serialize_upload(item) for item in items],
+        "uploads": [serialize_upload(item, user_map) for item in items],
         "folders": list(DRIVE_FOLDER_PRESETS.keys()),
     }
 
@@ -837,14 +895,15 @@ def delete_ingestion_upload(
     user_id = get_authenticated_user_id(request)
     require_permission(user_id, "edit_logs", db)
 
-    visible_ids = get_visible_user_ids(user_id, db)
-    query = db.query(IngestionUpload).filter(IngestionUpload.id == upload_id)
-    if visible_ids is not None:
-        query = query.filter(IngestionUpload.user_id.in_(visible_ids))
-
-    record = query.first()
+    record = db.query(IngestionUpload).filter(IngestionUpload.id == upload_id).first()
     if not record:
         raise HTTPException(status_code=404, detail="Upload record not found.")
+
+    if not can_modify_user_record(user_id, record.user_id, db):
+        raise HTTPException(
+            status_code=403,
+            detail="Read-only access: only the uploader or company Admin can delete this file.",
+        )
 
     db.query(TelemetryBucket).filter(TelemetryBucket.upload_id == record.id).delete(
         synchronize_session=False

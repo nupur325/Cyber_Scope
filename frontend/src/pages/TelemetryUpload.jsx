@@ -1162,6 +1162,7 @@ function TelemetryUpload() {
                 <p className="ingestion-subtitle">
                   {selectedUpload.source_type}
                   {selectedUpload.folder_name ? ` • ${selectedUpload.folder_name}` : ''}
+                  {selectedUpload.uploaded_by_name ? ` • Uploaded by ${selectedUpload.uploaded_by_name}` : ''}
                 </p>
               </div>
               <button

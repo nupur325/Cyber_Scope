@@ -60,6 +60,8 @@ class TelemetryFinding(Base):
     reason = Column(Text, nullable=False)
     recommendation = Column(Text, nullable=False)
     status = Column(String(20), nullable=False, default="Open")
+    resolved_by_user_id = Column(Integer, ForeignKey("cs_users.id"), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
     detected_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

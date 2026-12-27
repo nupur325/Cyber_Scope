@@ -10,6 +10,7 @@ class ExternalDriveSource(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("cs_users.id"), nullable=False, index=True)
+    created_by_user_id = Column(Integer, ForeignKey("cs_users.id"), nullable=True, index=True)
     name = Column(String(150), nullable=False)
     provider = Column(String(40), nullable=False, default="google_drive")
     source_target = Column(Text, nullable=False)

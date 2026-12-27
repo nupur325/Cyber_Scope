@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   CloudUpload,
   Download,
@@ -11,9 +11,9 @@ import {
   X,
 } from 'lucide-react';
 import ExportReportModal from '../components/ExportReportModal';
+import ScopeSwitcher from '../components/ScopeSwitcher';
 import { apiRequest, apiRequestBlob } from '../utils/api';
-import { buildDashboardSnapshot } from '../utils/dashboardSnapshot';
-import { openBlobInNewTab, promptBrowseSaveLocation, saveBlobToDisk } from '../utils/reportGenerator';
+import { openBlobInNewTab, saveBlobToDisk } from '../utils/reportGenerator';
 import '../styles/pages.css';
 import '../styles/auth.css';
 
@@ -37,6 +37,7 @@ function formatFileSize(bytes) {
 }
 
 function Reports() {
+  const [scopeKey, setScopeKey] = useState('all');
   const [reports, setReports] = useState([]);
   const [uploads, setUploads] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -51,49 +52,49 @@ function Reports() {
   const [uploadBusy, setUploadBusy] = useState(false);
   const [uploadErr, setUploadErr] = useState('');
 
-  const fetchReportsAndUploads = useCallback(async () => {
-    const [repRes, ingRes] = await Promise.allSettled([
-      apiRequest('/api/reports', { auth: true }),
-      apiRequest('/api/ingestion/history', { auth: true }),
-    ]);
-    return {
-      reports:
-        repRes.status === 'fulfilled' && Array.isArray(repRes.value?.reports)
-          ? repRes.value.reports
-          : null,
-      uploads:
-        ingRes.status === 'fulfilled' && Array.isArray(ingRes.value?.uploads)
-          ? ingRes.value.uploads
-          : null,
-    };
-  }, []);
+  const targetUserId = scopeKey && scopeKey !== 'all' ? Number(scopeKey) : null;
+  const querySuffix = targetUserId ? `?target_user_id=${targetUserId}` : '';
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const result = await fetchReportsAndUploads();
-      if (result.reports) setReports(result.reports);
-      if (result.uploads) setUploads(result.uploads);
+      const [repRes, ingRes] = await Promise.allSettled([
+        apiRequest(`/api/reports${querySuffix}`, { auth: true }),
+        apiRequest(`/api/ingestion/history${querySuffix}`, { auth: true }),
+      ]);
+      if (repRes.status === 'fulfilled' && Array.isArray(repRes.value?.reports)) {
+        setReports(repRes.value.reports);
+      }
+      if (ingRes.status === 'fulfilled' && Array.isArray(ingRes.value?.uploads)) {
+        setUploads(ingRes.value.uploads);
+      }
     } finally {
       setLoading(false);
     }
-  }, [fetchReportsAndUploads]);
+  }, [querySuffix]);
 
   useEffect(() => {
-    let cancelled = false;
-    fetchReportsAndUploads()
-      .then((result) => {
-        if (cancelled) return;
-        if (result.reports) setReports(result.reports);
-        if (result.uploads) setUploads(result.uploads);
+    let ignore = false;
+    Promise.allSettled([
+      apiRequest(`/api/reports${querySuffix}`, { auth: true }),
+      apiRequest(`/api/ingestion/history${querySuffix}`, { auth: true }),
+    ])
+      .then(([repRes, ingRes]) => {
+        if (ignore) return;
+        if (repRes.status === 'fulfilled' && Array.isArray(repRes.value?.reports)) {
+          setReports(repRes.value.reports);
+        }
+        if (ingRes.status === 'fulfilled' && Array.isArray(ingRes.value?.uploads)) {
+          setUploads(ingRes.value.uploads);
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!ignore) setLoading(false);
       });
     return () => {
-      cancelled = true;
+      ignore = true;
     };
-  }, [fetchReportsAndUploads]);
+  }, [querySuffix]);
 
   const handlePreviewReport = async (report) => {
     setErrorMsg('');
@@ -107,28 +108,14 @@ function Reports() {
     }
   };
 
-  const syncedSnapshot = useMemo(
-    () => buildDashboardSnapshot({ dbUploads: uploads }),
-    [uploads],
-  );
-
-  const handleSaveReportCopy = async (report) => {
+  const handleDownloadReport = async (report) => {
     setErrorMsg('');
     setStatusMsg('');
     try {
-      const picker = await promptBrowseSaveLocation(
-        report.target_path || `cyberscope-report.${report.report_format.toLowerCase()}`,
-        report.report_format,
-      );
-      if (picker.cancelled) {
-        return;
-      }
-
       const res = await apiRequestBlob(`/api/reports/${report.id}/download`, { auth: true });
       const savedName = await saveBlobToDisk(
         res.blob,
-        picker.selectedName || report.target_path,
-        picker.fileHandle,
+        report.target_path || `cyberscope-report.${report.report_format.toLowerCase()}`,
       );
       setStatusMsg(`Saved '${savedName}' successfully.`);
     } catch (err) {
@@ -152,7 +139,7 @@ function Reports() {
     e.preventDefault();
     setUploadErr('');
     if (!uploadFile) {
-      setUploadErr('Please browse and choose an Interactive HTML, CSV, or JSON report file.');
+      setUploadErr('Please browse and choose a PDF (.pdf) or Excel (.xlsx) report file.');
       return;
     }
 
@@ -191,15 +178,17 @@ function Reports() {
         <div className="figma-page-heading-group">
           <h1 className="figma-page-title">Reports</h1>
           <p className="figma-page-subtitle">
-            Generate workable interactive dashboard reports or upload and archive audit files.
+            Generate visual PDF reports or formatted Excel workbooks with file details and analyst attribution.
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          <ScopeSwitcher value={scopeKey} onChange={setScopeKey} />
+
           <button
             type="button"
             className="btn-outline-soft"
-            style={{ height: '44px' }}
+            style={{ height: '42px' }}
             onClick={() => {
               setUploadErr('');
               setUploadFile(null);
@@ -214,10 +203,11 @@ function Reports() {
           <button
             type="button"
             className="btn-navy-primary"
+            style={{ height: '42px' }}
             onClick={() => setExportModalOpen(true)}
           >
             <Plus size={17} aria-hidden="true" />
-            <span>Generate Dashboard Report</span>
+            <span>Generate PDF / Excel</span>
           </button>
         </div>
       </div>
@@ -236,23 +226,23 @@ function Reports() {
       <section className="quality-kpi-grid" aria-label="Reporting summary">
         <div className="quality-kpi-card">
           <div className="quality-kpi-icon blue" aria-hidden="true">
-            <FileText size={24} />
+            <FileText size={22} />
           </div>
           <div className="quality-kpi-body">
             <span className="quality-kpi-label">Archived Reports</span>
             <span className="quality-kpi-value">{reports.length}</span>
-            <span className="quality-kpi-trend">Stored in Neon DB (`cs_reports`)</span>
+            <span className="quality-kpi-trend">PDF &amp; Excel in Neon DB</span>
           </div>
         </div>
 
         <div className="quality-kpi-card">
           <div className="quality-kpi-icon green" aria-hidden="true">
-            <ShieldCheck size={24} />
+            <ShieldCheck size={22} />
           </div>
           <div className="quality-kpi-body">
-            <span className="quality-kpi-label">Ingestion Batches</span>
+            <span className="quality-kpi-label">Files Available</span>
             <span className="quality-kpi-value">{uploads.length}</span>
-            <span className="quality-kpi-trend">Synced from database</span>
+            <span className="quality-kpi-trend">In current view</span>
           </div>
         </div>
       </section>
@@ -271,7 +261,7 @@ function Reports() {
           </div>
         ) : reports.length === 0 ? (
           <div style={{ padding: '28px', textAlign: 'center', color: '#64748b', fontSize: '14px' }}>
-            No reports archived yet. Click <strong>Generate Dashboard Report</strong> or{' '}
+            No reports archived yet. Click <strong>Generate PDF / Excel</strong> or{' '}
             <strong>Upload Report</strong> to save your first report.
           </div>
         ) : (
@@ -282,14 +272,13 @@ function Reports() {
                   <th>Report Title</th>
                   <th>Scope</th>
                   <th>Format</th>
-                  <th>Generated At</th>
-                  <th>Source</th>
+                  <th>Created By &amp; Date</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {reports.map((report) => {
-                  const canPreview = report.report_format === 'HTML';
+                  const canPreview = report.report_format === 'PDF';
                   return (
                     <tr key={report.id}>
                       <td>
@@ -303,24 +292,18 @@ function Reports() {
                         <span
                           className="cs-pill cs-pill-completed"
                           style={{
-                            background: report.report_format === 'HTML' ? '#eff6ff' : undefined,
-                            color: report.report_format === 'HTML' ? '#1d4ed8' : undefined,
+                            background: report.report_format === 'PDF' ? '#fef2f2' : '#ecfdf5',
+                            color: report.report_format === 'PDF' ? '#b91c1c' : '#047857',
                           }}
                         >
-                          {report.report_format === 'HTML' ? 'HTML (Interactive)' : report.report_format}
+                          {report.report_format === 'XLSX' ? 'Excel (.xlsx)' : report.report_format}
                         </span>
                       </td>
                       <td>
-                        <div>{formatReportDate(report.generated_at)}</div>
+                        <div style={{ fontWeight: 500 }}>{report.created_by_name}</div>
                         <div style={{ fontSize: '11.5px', color: '#64748b' }}>
-                          {report.created_by_name}
+                          {formatReportDate(report.generated_at)}
                         </div>
-                      </td>
-                      <td>
-                        <span className="cs-pill cs-pill-active">
-                          <span className="cs-pill-dot" />
-                          {report.source_mode}
-                        </span>
                       </td>
                       <td>
                         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -332,27 +315,29 @@ function Reports() {
                               onClick={() => handlePreviewReport(report)}
                             >
                               <ExternalLink size={13} aria-hidden="true" />
-                              <span>Open</span>
+                              <span>View PDF</span>
                             </button>
                           )}
                           <button
                             type="button"
                             className="btn-outline-soft"
                             style={{ height: '30px', padding: '0 10px', fontSize: '12px' }}
-                            onClick={() => handleSaveReportCopy(report)}
+                            onClick={() => handleDownloadReport(report)}
                           >
                             <Download size={13} aria-hidden="true" />
-                            <span>Save As</span>
+                            <span>Download</span>
                           </button>
-                          <button
-                            type="button"
-                            className="table-icon-btn"
-                            aria-label={`Delete ${report.report_title}`}
-                            title="Delete report"
-                            onClick={() => handleDeleteReport(report)}
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                          {report.can_delete !== false && (
+                            <button
+                              type="button"
+                              className="table-icon-btn"
+                              aria-label={`Delete ${report.report_title}`}
+                              title="Delete report"
+                              onClick={() => handleDeleteReport(report)}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -367,10 +352,12 @@ function Reports() {
       {exportModalOpen && (
         <ExportReportModal
           onClose={() => setExportModalOpen(false)}
-          dashboardSnapshot={syncedSnapshot}
+          timeRange="30d"
+          targetUserId={targetUserId}
+          uploads={uploads}
           onExportComplete={async (res) => {
             setStatusMsg(
-              `Exported ${res.format} report '${res.savedName}'${
+              `Generated ${res.format === 'XLSX' ? 'Excel' : 'PDF'} report '${res.savedName}'${
                 res.archivedInDb ? ' and saved in Reports History.' : '.'
               }`,
             );
@@ -414,7 +401,7 @@ function Reports() {
 
               <div className="figma-form-field">
                 <label className="figma-form-label" htmlFor="browseUploadReport">
-                  Browse Report File (HTML, CSV, JSON)
+                  Browse Report File (PDF or Excel)
                 </label>
                 <label
                   htmlFor="browseUploadReport"
@@ -432,19 +419,19 @@ function Reports() {
                   <FolderOpen size={20} color="#1656d6" aria-hidden="true" />
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 600, fontSize: '13.5px', color: '#14213d' }}>
-                      {uploadFile ? uploadFile.name : 'Click to browse report file from your device'}
+                      {uploadFile ? uploadFile.name : 'Click to browse PDF or Excel report'}
                     </div>
                     <div style={{ fontSize: '12px', color: '#64748b' }}>
                       {uploadFile
                         ? `${formatFileSize(uploadFile.size)} selected`
-                        : 'Supports .html, .csv, .json up to 10 MB'}
+                        : 'Supports .pdf, .xlsx up to 10 MB'}
                     </div>
                   </div>
                 </label>
                 <input
                   id="browseUploadReport"
                   type="file"
-                  accept=".html,.htm,.csv,.json"
+                  accept=".pdf,.xlsx"
                   style={{ display: 'none' }}
                   onChange={(e) => {
                     const picked = e.target.files?.[0] || null;
