@@ -1,11 +1,24 @@
 import importlib.util
 import logging
 import os
+import time
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_positive_int(env_name: str, default: int) -> int:
+    raw = (os.getenv(env_name) or "").strip()
+    if not raw:
+        return default
+    try:
+        parsed = int(raw)
+        return parsed if parsed > 0 else default
+    except ValueError:
+        return default
 
 # Load environment variables from backend/.env regardless of working directory
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +42,9 @@ if DATABASE_URL.startswith("postgresql://") and importlib.util.find_spec("psycop
     if importlib.util.find_spec("psycopg2") is not None:
         DATABASE_URL = "postgresql+psycopg2://" + DATABASE_URL[len("postgresql://") :]
 
+DB_CONNECT_TIMEOUT = _parse_positive_int("DB_CONNECT_TIMEOUT", 30)
+DB_STARTUP_RETRIES = _parse_positive_int("DB_STARTUP_RETRIES", 3)
+
 # Configure engine options (SQLite needs check_same_thread=False for FastAPI)
 if DATABASE_URL.startswith("sqlite"):
     engine = create_engine(
@@ -40,7 +56,7 @@ else:
         DATABASE_URL,
         pool_pre_ping=True,
         pool_recycle=300,
-        connect_args={"connect_timeout": 15},
+        connect_args={"connect_timeout": DB_CONNECT_TIMEOUT},
     )
 
 # Create database sessions
@@ -52,6 +68,38 @@ SessionLocal = sessionmaker(
 
 # Base class for database models
 Base = declarative_base()
+
+
+def init_db_with_retry(
+    metadata,
+    bind_engine=engine,
+    max_attempts: int = DB_STARTUP_RETRIES,
+    retry_delay_seconds: float = 2.0,
+) -> None:
+    """Create missing tables with retries for transient database wake-up or network delays."""
+    attempts = max(1, max_attempts)
+    for attempt in range(1, attempts + 1):
+        try:
+            metadata.create_all(bind=bind_engine)
+            return
+        except OperationalError as exc:
+            if attempt >= attempts:
+                logger.error(
+                    "Database initialization failed after %d attempt(s). "
+                    "Verify DATABASE_URL, network connectivity, and outbound port 5432 access: %s",
+                    attempts,
+                    exc,
+                )
+                raise
+            wait_seconds = retry_delay_seconds * attempt
+            logger.warning(
+                "Database connection attempt %d/%d failed (%s). Retrying in %.1fs...",
+                attempt,
+                attempts,
+                exc,
+                wait_seconds,
+            )
+            time.sleep(wait_seconds)
 
 
 # Dependency for database sessions
@@ -68,6 +116,9 @@ def ensure_schema_migrations() -> None:
     additive_columns = [
         ("cs_user_access", "company_name", "VARCHAR(150)"),
         ("cs_external_sources", "created_by_user_id", "INTEGER"),
+        ("cs_external_sources", "oauth_token_id", "INTEGER"),
+        ("cs_external_sources", "drive_item_id", "VARCHAR(255)"),
+        ("cs_external_sources", "drive_item_kind", "VARCHAR(30)"),
         ("cs_findings", "resolved_by_user_id", "INTEGER"),
         ("cs_findings", "resolved_at", "TIMESTAMP WITH TIME ZONE"),
     ]
