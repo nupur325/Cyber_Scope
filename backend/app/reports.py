@@ -440,3 +440,4 @@ def delete_report(
     db.delete(rec)
     db.commit()
     return {"message": "Report deleted."}
+    

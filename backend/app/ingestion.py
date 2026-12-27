@@ -18,8 +18,18 @@ from sqlalchemy.orm import Session
 
 from app.analyzer import analyze_dataframe, persist_analysis_for_upload
 from app.database import get_db
+from app.google_drive import (
+    download_drive_file_bytes,
+    exchange_auth_code_for_tokens,
+    fetch_google_user_email,
+    get_drive_item_metadata,
+    get_google_oauth_config,
+    list_drive_folder_telemetry_files,
+    list_drive_items,
+    refresh_google_access_token,
+)
 from app.models.analysis import TelemetryBucket, TelemetryFinding
-from app.models.external_source import ExternalDriveSource
+from app.models.external_source import DriveSyncedFile, ExternalDriveSource, GoogleOAuthToken
 from app.models.ingestion import IngestionUpload
 from app.models.user import User
 from app.rbac import (
@@ -83,10 +93,18 @@ class DriveSyncRequest(BaseModel):
 class ExternalSourceCreateRequest(BaseModel):
     name: str
     provider: str = "google_drive"
-    source_target: str
+    source_target: str = ""
     file_name: Optional[str] = None
     auto_sync_enabled: bool = False
     sync_interval_minutes: int = 15
+    drive_item_id: Optional[str] = None
+    drive_item_kind: Optional[str] = None
+    use_oauth: bool = False
+
+
+class GoogleOAuthExchangeRequest(BaseModel):
+    code: str
+    redirect_uri: str = "postmessage"
 
 
 class ExternalSourceUpdateRequest(BaseModel):
@@ -155,6 +173,9 @@ def serialize_external_source(
         "added_by_user_id": creator_id,
         "added_by_name": creator.full_name if creator else "Team Member",
         "added_by_email": creator.email if creator else "",
+        "oauth_connected": bool(src.oauth_token_id),
+        "drive_item_id": src.drive_item_id,
+        "drive_item_kind": src.drive_item_kind,
         "auto_sync_enabled": bool(src.auto_sync_enabled),
         "sync_interval_minutes": int(src.sync_interval_minutes),
         "last_sync_status": src.last_sync_status,
@@ -465,37 +486,238 @@ def _fetch_external_source_bytes(src: ExternalDriveSource) -> tuple[str, bytes, 
     return target_file_name, raw_bytes, source_type_label
 
 
-def sync_single_external_source(src: ExternalDriveSource, db: Session, actor_user_id: Optional[int] = None) -> IngestionUpload:
-    """Pull remote/preset data, run Pandas validator, store upload batch, and update source status."""
-    try:
-        file_name, raw_bytes, source_type_label = _fetch_external_source_bytes(src)
-        result = parse_and_validate_telemetry(file_name, raw_bytes)
+def _ingest_validated_bytes(
+    db: Session,
+    *,
+    owner_id: int,
+    actor_user_id: Optional[int],
+    file_name: str,
+    raw_bytes: bytes,
+    source_type_label: str,
+    folder_name: str,
+) -> IngestionUpload:
+    """Validate CSV/JSON bytes, save IngestionUpload row, and persist telemetry analysis."""
+    result = parse_and_validate_telemetry(file_name, raw_bytes)
+    record = IngestionUpload(
+        user_id=actor_user_id or owner_id,
+        file_name=file_name[:255],
+        file_format=result["file_format"],
+        file_size_bytes=result["file_size_bytes"],
+        source_type=source_type_label,
+        folder_name=folder_name[:255],
+        total_records=result["total_records"],
+        records_accepted=result["records_accepted"],
+        records_rejected=result["records_rejected"],
+        status=result["status"],
+        validation_summary=json.dumps(result["validation_summary"]),
+    )
+    db.add(record)
+    db.flush()
+    persist_analysis_for_upload(
+        db,
+        owner_id=owner_id,
+        upload_id=record.id,
+        analysis=result.get("analysis") or {},
+    )
+    return record
 
-        record = IngestionUpload(
-            user_id=actor_user_id or src.user_id,
-            file_name=file_name[:255],
-            file_format=result["file_format"],
-            file_size_bytes=result["file_size_bytes"],
-            source_type=source_type_label,
-            folder_name=src.name[:255],
-            total_records=result["total_records"],
-            records_accepted=result["records_accepted"],
-            records_rejected=result["records_rejected"],
-            status=result["status"],
-            validation_summary=json.dumps(result["validation_summary"]),
+
+def _upsert_drive_synced_file(
+    db: Session,
+    *,
+    source_id: int,
+    drive_file_id: str,
+    drive_file_name: str,
+    drive_modified_time: str,
+    upload_id: int,
+) -> None:
+    existing = (
+        db.query(DriveSyncedFile)
+        .filter(
+            DriveSyncedFile.external_source_id == source_id,
+            DriveSyncedFile.drive_file_id == drive_file_id,
         )
-        db.add(record)
-        db.flush()
+        .first()
+    )
+    now = datetime.now(timezone.utc)
+    if existing:
+        existing.drive_file_name = drive_file_name[:255]
+        existing.drive_modified_time = drive_modified_time
+        existing.upload_id = upload_id
+        existing.synced_at = now
+    else:
+        db.add(
+            DriveSyncedFile(
+                external_source_id=source_id,
+                drive_file_id=drive_file_id,
+                drive_file_name=drive_file_name[:255],
+                drive_modified_time=drive_modified_time,
+                upload_id=upload_id,
+                synced_at=now,
+            )
+        )
+
+
+def _sync_oauth_drive_source(
+    src: ExternalDriveSource,
+    db: Session,
+    actor_user_id: Optional[int] = None,
+) -> Optional[IngestionUpload]:
+    """Sync a private Google Drive file, Google Sheet, or Folder using saved OAuth refresh token."""
+    oauth_row = (
+        db.query(GoogleOAuthToken)
+        .filter(GoogleOAuthToken.id == src.oauth_token_id)
+        .first()
+    )
+    if not oauth_row:
+        raise HTTPException(
+            status_code=400,
+            detail="Connected Google Drive account is missing or disconnected. Reconnect Google Drive.",
+        )
+
+    access_token = refresh_google_access_token(oauth_row, db)
+    meta = get_drive_item_metadata(access_token, src.drive_item_id or "")
+    kind = meta["kind"]
+    src.drive_item_kind = kind
+    owner_id = get_workspace_owner_id(actor_user_id or src.user_id, db)
+    now = datetime.now(timezone.utc)
+
+    if kind == "folder":
+        files = list_drive_folder_telemetry_files(access_token, src.drive_item_id or "")
+        existing_rows = (
+            db.query(DriveSyncedFile)
+            .filter(DriveSyncedFile.external_source_id == src.id)
+            .all()
+        )
+        existing_by_id = {row.drive_file_id: row for row in existing_rows}
+
+        latest_record: Optional[IngestionUpload] = None
+        synced_count = 0
+        skipped_count = 0
+
+        for item in files:
+            prev = existing_by_id.get(item["id"])
+            if prev and (prev.drive_modified_time or "") == (item.get("modified_time") or ""):
+                skipped_count += 1
+                continue
+
+            file_name, raw_bytes, source_type_label = download_drive_file_bytes(
+                access_token,
+                file_id=item["id"],
+                mime_type=item["mime_type"],
+                file_name=item["name"],
+            )
+            record = _ingest_validated_bytes(
+                db,
+                owner_id=owner_id,
+                actor_user_id=actor_user_id or src.user_id,
+                file_name=file_name,
+                raw_bytes=raw_bytes,
+                source_type_label=source_type_label,
+                folder_name=src.name,
+            )
+            _upsert_drive_synced_file(
+                db,
+                source_id=src.id,
+                drive_file_id=item["id"],
+                drive_file_name=file_name,
+                drive_modified_time=item.get("modified_time") or "",
+                upload_id=record.id,
+            )
+            latest_record = record
+            synced_count += 1
+
+        src.last_sync_status = "Synced"
+        src.last_synced_at = now
+        if synced_count > 0:
+            src.last_sync_message = (
+                f"Folder synced: {synced_count} new/updated file(s) ingested ({skipped_count} unchanged)."
+            )
+        elif not files:
+            src.last_sync_message = "Folder checked: no CSV, JSON, or Google Sheet files found yet."
+        else:
+            src.last_sync_message = f"Folder checked ({len(files)} file(s)): already up to date."
+        db.commit()
+        if latest_record is not None:
+            db.refresh(latest_record)
+        return latest_record
+
+    existing_file = (
+        db.query(DriveSyncedFile)
+        .filter(
+            DriveSyncedFile.external_source_id == src.id,
+            DriveSyncedFile.drive_file_id == (src.drive_item_id or ""),
+        )
+        .first()
+    )
+    if (
+        actor_user_id is None
+        and existing_file
+        and (existing_file.drive_modified_time or "") == (meta.get("modified_time") or "")
+    ):
+        src.last_sync_status = "Synced"
+        src.last_sync_message = f"Up to date: '{meta['name']}' unchanged since last sync."
+        src.last_synced_at = now
+        db.commit()
+        return None
+
+    file_name, raw_bytes, source_type_label = download_drive_file_bytes(
+        access_token,
+        file_id=meta["id"],
+        mime_type=meta["mime_type"],
+        file_name=src.file_name or meta["name"],
+    )
+    record = _ingest_validated_bytes(
+        db,
+        owner_id=owner_id,
+        actor_user_id=actor_user_id or src.user_id,
+        file_name=file_name,
+        raw_bytes=raw_bytes,
+        source_type_label=source_type_label,
+        folder_name=src.name,
+    )
+    _upsert_drive_synced_file(
+        db,
+        source_id=src.id,
+        drive_file_id=meta["id"],
+        drive_file_name=file_name,
+        drive_modified_time=meta.get("modified_time") or "",
+        upload_id=record.id,
+    )
+    src.last_sync_status = "Synced"
+    src.last_sync_message = (
+        f"Fetched {record.records_accepted}/{record.total_records} valid rows from '{file_name}'."
+    )
+    src.last_synced_at = now
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+def sync_single_external_source(
+    src: ExternalDriveSource,
+    db: Session,
+    actor_user_id: Optional[int] = None,
+) -> Optional[IngestionUpload]:
+    """Pull remote/OAuth/preset data, run Pandas validator, store upload batch, and update source status."""
+    try:
+        if src.oauth_token_id and src.drive_item_id:
+            return _sync_oauth_drive_source(src, db, actor_user_id=actor_user_id)
+
+        file_name, raw_bytes, source_type_label = _fetch_external_source_bytes(src)
         owner_id = get_workspace_owner_id(actor_user_id or src.user_id, db)
-        persist_analysis_for_upload(
+        record = _ingest_validated_bytes(
             db,
             owner_id=owner_id,
-            upload_id=record.id,
-            analysis=result.get("analysis") or {},
+            actor_user_id=actor_user_id or src.user_id,
+            file_name=file_name,
+            raw_bytes=raw_bytes,
+            source_type_label=source_type_label,
+            folder_name=src.name,
         )
         src.last_sync_status = "Synced"
         src.last_sync_message = (
-            f"Fetched {result['records_accepted']}/{result['total_records']} valid rows into '{file_name}'."
+            f"Fetched {record.records_accepted}/{record.total_records} valid rows into '{file_name}'."
         )
         src.last_synced_at = datetime.now(timezone.utc)
         db.commit()
@@ -532,8 +754,9 @@ def run_due_automated_syncs(db: Session) -> int:
         if not due:
             continue
         try:
-            sync_single_external_source(src, db)
-            synced_count += 1
+            rec = sync_single_external_source(src, db)
+            if rec is not None:
+                synced_count += 1
         except Exception as exc:
             logger.warning("Automated sync failed for source %s (%s): %s", src.id, src.name, exc)
     return synced_count
@@ -635,6 +858,168 @@ def sync_from_google_drive(
     }
 
 
+@router.get("/google/status")
+def get_google_drive_connection_status(request: Request, db: Session = Depends(get_db)):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "view_logs", db)
+
+    cfg = get_google_oauth_config()
+    owner_id = get_workspace_owner_id(user_id, db)
+    oauth_row = (
+        db.query(GoogleOAuthToken)
+        .filter(GoogleOAuthToken.user_id == owner_id)
+        .first()
+    )
+    return {
+        "configured": cfg["ready"],
+        "client_id_configured": cfg["client_id_configured"],
+        "client_secret_configured": cfg["client_secret_configured"],
+        "connected": oauth_row is not None,
+        "connection": (
+            {
+                "id": oauth_row.id,
+                "google_email": oauth_row.google_email,
+                "has_refresh_token": bool(oauth_row.refresh_token),
+                "connected_at": oauth_row.created_at.isoformat() if oauth_row.created_at else None,
+                "expires_at": oauth_row.token_expires_at.isoformat() if oauth_row.token_expires_at else None,
+            }
+            if oauth_row
+            else None
+        ),
+    }
+
+
+@router.post("/google/exchange")
+def exchange_google_drive_oauth_code(
+    payload: GoogleOAuthExchangeRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    token_data = exchange_auth_code_for_tokens(payload.code, redirect_uri=payload.redirect_uri)
+    access_token = (token_data.get("access_token") or "").strip()
+    if not access_token:
+        raise HTTPException(
+            status_code=400,
+            detail="Google did not return an access token. Please try connecting again.",
+        )
+
+    refresh_token = (token_data.get("refresh_token") or "").strip()
+    expires_in = int(token_data.get("expires_in") or 3600)
+    scope = (token_data.get("scope") or "").strip()
+    google_email = fetch_google_user_email(access_token)
+
+    owner_id = get_workspace_owner_id(user_id, db)
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(seconds=max(60, expires_in))
+
+    existing = (
+        db.query(GoogleOAuthToken)
+        .filter(GoogleOAuthToken.user_id == owner_id)
+        .first()
+    )
+    if existing:
+        existing.connected_by_user_id = user_id
+        existing.google_email = google_email[:255]
+        existing.access_token = access_token
+        if refresh_token:
+            existing.refresh_token = refresh_token
+        existing.token_expires_at = expires_at
+        existing.scope = scope
+        existing.updated_at = now
+        oauth_row = existing
+    else:
+        oauth_row = GoogleOAuthToken(
+            user_id=owner_id,
+            connected_by_user_id=user_id,
+            google_email=google_email[:255],
+            access_token=access_token,
+            refresh_token=refresh_token or None,
+            token_expires_at=expires_at,
+            scope=scope,
+        )
+        db.add(oauth_row)
+
+    db.commit()
+    db.refresh(oauth_row)
+    return {
+        "message": f"Connected Google Drive account ({oauth_row.google_email}).",
+        "connection": {
+            "id": oauth_row.id,
+            "google_email": oauth_row.google_email,
+            "has_refresh_token": bool(oauth_row.refresh_token),
+            "connected_at": oauth_row.created_at.isoformat() if oauth_row.created_at else None,
+            "expires_at": oauth_row.token_expires_at.isoformat() if oauth_row.token_expires_at else None,
+        },
+    }
+
+
+@router.delete("/google/disconnect")
+def disconnect_google_drive_account(request: Request, db: Session = Depends(get_db)):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "edit_logs", db)
+
+    owner_id = get_workspace_owner_id(user_id, db)
+    oauth_row = (
+        db.query(GoogleOAuthToken)
+        .filter(GoogleOAuthToken.user_id == owner_id)
+        .first()
+    )
+    if not oauth_row:
+        return {"message": "No Google Drive account is currently connected."}
+
+    if not can_modify_user_record(user_id, oauth_row.connected_by_user_id or oauth_row.user_id, db):
+        raise HTTPException(
+            status_code=403,
+            detail="Read-only access: only the connector or company Admin can disconnect Google Drive.",
+        )
+
+    db.query(ExternalDriveSource).filter(
+        ExternalDriveSource.oauth_token_id == oauth_row.id
+    ).update(
+        {
+            "oauth_token_id": None,
+            "auto_sync_enabled": False,
+            "last_sync_status": "Disconnected",
+            "last_sync_message": "Google Drive account disconnected.",
+        },
+        synchronize_session=False,
+    )
+    db.delete(oauth_row)
+    db.commit()
+    return {"message": "Google Drive account disconnected."}
+
+
+@router.get("/google/files")
+def browse_google_drive_files(
+    request: Request,
+    parent_id: str = Query(default="root"),
+    search: str = Query(default=""),
+    kind: str = Query(default="all"),
+    db: Session = Depends(get_db),
+):
+    user_id = get_authenticated_user_id(request)
+    require_permission(user_id, "view_logs", db)
+
+    owner_id = get_workspace_owner_id(user_id, db)
+    oauth_row = (
+        db.query(GoogleOAuthToken)
+        .filter(GoogleOAuthToken.user_id == owner_id)
+        .first()
+    )
+    if not oauth_row:
+        raise HTTPException(
+            status_code=400,
+            detail="Connect your Google Drive account first to browse private files and folders.",
+        )
+
+    access_token = refresh_google_access_token(oauth_row, db)
+    items = list_drive_items(access_token, parent_id=parent_id, search=search, kind=kind)
+    return {"items": items, "parent_id": parent_id}
+
+
 @router.get("/external-sources")
 def list_external_sources(
     request: Request,
@@ -677,6 +1062,9 @@ def create_external_source(
     provider = payload.provider.strip().lower()
     source_target = payload.source_target.strip()
     interval = max(1, min(1440, int(payload.sync_interval_minutes)))
+    drive_item_id = (payload.drive_item_id or "").strip() or None
+    drive_item_kind = (payload.drive_item_kind or "").strip() or None
+    use_oauth = bool(payload.use_oauth or drive_item_id)
 
     if not name:
         raise HTTPException(status_code=400, detail="Connection name is required.")
@@ -685,17 +1073,44 @@ def create_external_source(
             status_code=400,
             detail="Provider must be 'google_drive', 'google_sheets', or 'external_url'.",
         )
-    if not source_target:
-        raise HTTPException(status_code=400, detail="Drive folder or link URL is required.")
-
-    if source_target not in DRIVE_FOLDER_PRESETS:
-        download_url, _ = _resolve_external_download_url(provider, source_target)
-        _validate_safe_public_https_url(download_url)
 
     owner_id = get_workspace_owner_id(user_id, db)
+    oauth_token_id = None
+
+    if use_oauth:
+        if not drive_item_id:
+            raise HTTPException(
+                status_code=400,
+                detail="Select a Google Drive file, Google Sheet, or folder from your connected Drive.",
+            )
+        oauth_row = (
+            db.query(GoogleOAuthToken)
+            .filter(GoogleOAuthToken.user_id == owner_id)
+            .first()
+        )
+        if not oauth_row:
+            raise HTTPException(
+                status_code=400,
+                detail="Connect your Google Drive account first before linking a private Drive item.",
+            )
+        oauth_token_id = oauth_row.id
+        if not source_target:
+            source_target = f"drive://{drive_item_id}"
+        if not drive_item_kind:
+            drive_item_kind = "spreadsheet" if provider == "google_sheets" else "file"
+    else:
+        if not source_target:
+            raise HTTPException(status_code=400, detail="Drive folder or link URL is required.")
+        if source_target not in DRIVE_FOLDER_PRESETS:
+            download_url, _ = _resolve_external_download_url(provider, source_target)
+            _validate_safe_public_https_url(download_url)
+
     src = ExternalDriveSource(
         user_id=owner_id,
         created_by_user_id=user_id,
+        oauth_token_id=oauth_token_id,
+        drive_item_id=drive_item_id,
+        drive_item_kind=drive_item_kind,
         name=name[:150],
         provider=provider,
         source_target=source_target,
@@ -703,7 +1118,11 @@ def create_external_source(
         auto_sync_enabled=bool(payload.auto_sync_enabled),
         sync_interval_minutes=interval,
         last_sync_status="Connected",
-        last_sync_message="Ready to fetch telemetry.",
+        last_sync_message=(
+            "Private Google Drive OAuth connection ready."
+            if oauth_token_id
+            else "Ready to fetch telemetry."
+        ),
     )
     db.add(src)
     db.commit()
@@ -770,17 +1189,25 @@ def trigger_all_automated_syncs(request: Request, db: Session = Depends(get_db))
         )
 
     uploads = []
+    skipped_count = 0
     errors = []
     for src in sources:
         try:
             rec = sync_single_external_source(src, db, actor_user_id=user_id)
-            uploads.append(serialize_upload(rec))
+            if rec is not None:
+                uploads.append(serialize_upload(rec))
+            else:
+                skipped_count += 1
         except HTTPException as exc:
             errors.append(f"{src.name}: {exc.detail}")
 
     return {
-        "message": f"Automated sync completed: {len(uploads)} source(s) fetched.",
+        "message": (
+            f"Automated sync completed: {len(uploads)} source(s) ingested"
+            + (f", {skipped_count} already up to date." if skipped_count else ".")
+        ),
         "uploads": uploads,
+        "skipped_count": skipped_count,
         "errors": errors,
     }
 
@@ -811,8 +1238,13 @@ def sync_external_source_now(
     db.refresh(src)
 
     return {
-        "message": f"Fetched and validated '{record.file_name}' from '{src.name}'.",
-        "upload": serialize_upload(record),
+        "message": (
+            f"Fetched and validated '{record.file_name}' from '{src.name}'."
+            if record is not None
+            else (src.last_sync_message or f"'{src.name}' checked: already up to date.")
+        ),
+        "upload": serialize_upload(record) if record is not None else None,
+        "skipped": record is None,
         "source": serialize_external_source(src),
     }
 
@@ -839,6 +1271,9 @@ def delete_external_source(
             detail="Read-only access: only the creator or company Admin can update this source.",
         )
 
+    db.query(DriveSyncedFile).filter(
+        DriveSyncedFile.external_source_id == src.id
+    ).delete(synchronize_session=False)
     db.delete(src)
     db.commit()
     return {"message": "External drive connection removed."}
@@ -905,6 +1340,9 @@ def delete_ingestion_upload(
             detail="Read-only access: only the uploader or company Admin can delete this file.",
         )
 
+    db.query(DriveSyncedFile).filter(
+        DriveSyncedFile.upload_id == record.id
+    ).delete(synchronize_session=False)
     db.query(TelemetryBucket).filter(TelemetryBucket.upload_id == record.id).delete(
         synchronize_session=False
     )

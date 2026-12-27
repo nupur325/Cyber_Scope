@@ -22,7 +22,7 @@ from app.emailer import (
 )
 from app.models.access import RefreshToken, SystemSetting, UserAccess, WorkspaceShare
 from app.models.analysis import TelemetryBucket, TelemetryFinding
-from app.models.external_source import ExternalDriveSource
+from app.models.external_source import DriveSyncedFile, ExternalDriveSource, GoogleOAuthToken
 from app.models.ingestion import IngestionUpload
 from app.models.report import SecurityReport
 from app.models.user import User
@@ -476,11 +476,25 @@ def delete_managed_user(
             db.query(SecurityReport).filter(
                 SecurityReport.user_id.in_(company_user_ids)
             ).delete(synchronize_session=False)
-            db.query(IngestionUpload).filter(
-                IngestionUpload.user_id.in_(company_user_ids)
-            ).delete(synchronize_session=False)
+            company_source_ids = [
+                row.id
+                for row in db.query(ExternalDriveSource.id)
+                .filter(ExternalDriveSource.user_id.in_(company_user_ids))
+                .all()
+            ]
+            if company_source_ids:
+                db.query(DriveSyncedFile).filter(
+                    DriveSyncedFile.external_source_id.in_(company_source_ids)
+                ).delete(synchronize_session=False)
             db.query(ExternalDriveSource).filter(
                 ExternalDriveSource.user_id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
+            db.query(GoogleOAuthToken).filter(
+                GoogleOAuthToken.user_id.in_(company_user_ids)
+                | GoogleOAuthToken.connected_by_user_id.in_(company_user_ids)
+            ).delete(synchronize_session=False)
+            db.query(IngestionUpload).filter(
+                IngestionUpload.user_id.in_(company_user_ids)
             ).delete(synchronize_session=False)
             db.query(RefreshToken).filter(
                 RefreshToken.user_id.in_(company_user_ids)

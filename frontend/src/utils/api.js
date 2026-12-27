@@ -112,7 +112,7 @@ export function hasPermission(permKey, user = getStoredUser()) {
   return Boolean(user?.permissions?.[permKey]);
 }
 
-async function performFetch(path, { method = 'GET', body, accessToken = '' } = {}) {
+async function performFetch(path, { method = 'GET', body, accessToken = '', timeoutMs = 0 } = {}) {
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
   const headers = {};
 
@@ -129,19 +129,30 @@ async function performFetch(path, { method = 'GET', body, accessToken = '' } = {
     requestBody = isFormData ? body : JSON.stringify(body);
   }
 
+  const controller = timeoutMs > 0 && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       headers,
       body: requestBody,
+      ...(controller ? { signal: controller.signal } : {}),
     });
-  } catch {
+  } catch (err) {
+    const isTimeout = err?.name === 'AbortError';
     const networkError = new Error(
-      'Unable to connect to the server. Make sure the backend is running.',
+      isTimeout
+        ? 'Backend request timed out. Please make sure the server is responding.'
+        : 'Unable to connect to the server. Make sure the backend is running.',
     );
     networkError.isNetworkError = true;
     throw networkError;
+  } finally {
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
   }
 
   const rawText = await response.text();
@@ -169,7 +180,7 @@ async function performFetch(path, { method = 'GET', body, accessToken = '' } = {
   return data ?? {};
 }
 
-export async function refreshAccessToken() {
+export async function refreshAccessToken(timeoutMs = 0) {
   if (activeRefreshPromise) {
     return activeRefreshPromise;
   }
@@ -186,6 +197,7 @@ export async function refreshAccessToken() {
       const data = await performFetch('/api/auth/refresh', {
         method: 'POST',
         body: { refresh_token: refreshToken },
+        timeoutMs,
       });
       if (!data?.access_token) {
         const invalidErr = new Error('Refresh failed: no access token returned.');
@@ -209,21 +221,21 @@ export async function refreshAccessToken() {
 
 export async function apiRequest(
   path,
-  { method = 'GET', body, auth = false, skipRefresh = false } = {},
+  { method = 'GET', body, auth = false, skipRefresh = false, timeoutMs = 0 } = {},
 ) {
   let accessToken = auth ? getAuthToken() : '';
   const canRefresh = auth && !skipRefresh && path !== '/api/auth/refresh';
 
   if (canRefresh && !accessToken && getRefreshToken()) {
-    accessToken = await refreshAccessToken();
+    accessToken = await refreshAccessToken(timeoutMs);
   }
 
   try {
-    return await performFetch(path, { method, body, accessToken });
+    return await performFetch(path, { method, body, accessToken, timeoutMs });
   } catch (err) {
     if (err.status === 401 && canRefresh && getRefreshToken()) {
-      const renewedToken = await refreshAccessToken();
-      return performFetch(path, { method, body, accessToken: renewedToken });
+      const renewedToken = await refreshAccessToken(timeoutMs);
+      return performFetch(path, { method, body, accessToken: renewedToken, timeoutMs });
     }
     throw err;
   }

@@ -11,10 +11,12 @@ from fastapi.responses import JSONResponse
 from app.access import router as access_router
 from app.analysis import router as analysis_router
 from app.auth import decode_access_token, router as auth_router
-from app.database import Base, SessionLocal, engine, ensure_schema_migrations
+from app.database import Base, SessionLocal, engine, ensure_schema_migrations, init_db_with_retry
 from app.ingestion import router as ingestion_router, run_due_automated_syncs
 from app.models import (  # noqa: F401 - ensures all tables are registered
+    DriveSyncedFile,
     ExternalDriveSource,
+    GoogleOAuthToken,
     IngestionUpload,
     RefreshToken,
     SecurityReport,
@@ -34,7 +36,7 @@ load_dotenv(os.path.join(BASE_DIR, ".env"))
 load_dotenv()
 
 # Non-destructive: creates missing tables only, never drops or alters existing tables
-Base.metadata.create_all(bind=engine)
+init_db_with_retry(Base.metadata, bind_engine=engine)
 ensure_schema_migrations()
 
 
