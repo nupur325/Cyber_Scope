@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   CheckCircle2,
@@ -148,6 +148,7 @@ function getProviderLabel(provider) {
 
 function TelemetryUpload() {
   const location = useLocation();
+  const navigate = useNavigate();
   const fileInputRef = useRef(null);
   const canEditLogs = hasPermission('edit_logs');
 
@@ -777,6 +778,17 @@ function TelemetryUpload() {
 
                     {openMenuId === item.id && (
                       <div className="action-menu" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="action-menu-item"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            navigate(`/analysis?upload_id=${item.id}`);
+                          }}
+                        >
+                          <ArrowRight size={14} aria-hidden="true" />
+                          <span>View analysis</span>
+                        </button>
                         <button
                           type="button"
                           className="action-menu-item"
@@ -1673,6 +1685,32 @@ function TelemetryUpload() {
                 </ul>
               </>
             )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '14px' }}>
+              <button
+                type="button"
+                className="btn-outline-soft"
+                onClick={() => {
+                  const id = selectedUpload.id;
+                  setSelectedUpload(null);
+                  navigate(`/anomalies?upload_id=${id}`);
+                }}
+              >
+                Anomaly View
+              </button>
+              <button
+                type="button"
+                className="btn-navy-primary"
+                onClick={() => {
+                  const id = selectedUpload.id;
+                  setSelectedUpload(null);
+                  navigate(`/analysis?upload_id=${id}`);
+                }}
+              >
+                <span>Open Full Analysis</span>
+                <ArrowRight size={15} aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
       )}
