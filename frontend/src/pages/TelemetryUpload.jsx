@@ -7,20 +7,55 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  Folder,
   FolderOpen,
   History,
+  KeyRound,
   Link2,
+  LogOut,
   MoreVertical,
   Plus,
   RefreshCw,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import { apiRequest, hasPermission } from '../utils/api';
 import '../styles/ingestion.css';
 
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
 const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = ['.csv', '.json'];
+
+let gisScriptPromise = null;
+function loadGoogleGisScript() {
+  if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
+    return Promise.resolve();
+  }
+  if (gisScriptPromise) {
+    return gisScriptPromise;
+  }
+  gisScriptPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector('script[data-google-gis="true"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Failed to load Google Sign-In script.')), { once: true });
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.dataset.googleGis = 'true';
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisScriptPromise = null;
+      reject(new Error('Could not load Google Identity Services. Check internet connection.'));
+    };
+    document.head.appendChild(script);
+  });
+  return gisScriptPromise;
+}
 
 const DRIVE_FOLDERS = [
   {
@@ -138,6 +173,22 @@ function TelemetryUpload() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  // Google OAuth 2.0 Private Drive Browser & Folder Auto-Sync
+  const [googleStatus, setGoogleStatus] = useState({
+    configured: false,
+    client_id_configured: false,
+    client_secret_configured: false,
+    connected: false,
+    connection: null,
+  });
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [disconnectingGoogle, setDisconnectingGoogle] = useState(false);
+  const [driveItems, setDriveItems] = useState([]);
+  const [loadingDriveFiles, setLoadingDriveFiles] = useState(false);
+  const [driveFolderStack, setDriveFolderStack] = useState([{ id: 'root', name: 'My Drive' }]);
+  const [driveSearch, setDriveSearch] = useState('');
+  const [selectedDriveItem, setSelectedDriveItem] = useState(null);
+
   // Multi-drive & Google Sheets connection form
   const [connName, setConnName] = useState('');
   const [connProvider, setConnProvider] = useState('google_drive');
@@ -156,17 +207,40 @@ function TelemetryUpload() {
   const [openMenuId, setOpenMenuId] = useState(null);
   const [selectedUpload, setSelectedUpload] = useState(null);
 
+  const loadGoogleDriveFolder = useCallback(async (parentId = 'root', searchQuery = '') => {
+    setLoadingDriveFiles(true);
+    try {
+      const params = new URLSearchParams();
+      params.set('parent_id', parentId);
+      if (searchQuery.trim()) {
+        params.set('search', searchQuery.trim());
+      }
+      const data = await apiRequest(`/api/ingestion/google/files?${params.toString()}`, {
+        auth: true,
+      });
+      setDriveItems(Array.isArray(data?.items) ? data.items : []);
+    } catch (err) {
+      setError(err.message || 'Could not list files from Google Drive.');
+    } finally {
+      setLoadingDriveFiles(false);
+    }
+  }, []);
+
   const fetchIngestionState = useCallback(async () => {
     setLoadingHistory(true);
     try {
-      const [historyData, sourcesData] = await Promise.all([
+      const [historyData, sourcesData, oauthData] = await Promise.all([
         apiRequest('/api/ingestion/history', { auth: true }),
         apiRequest('/api/ingestion/external-sources', { auth: true }),
+        apiRequest('/api/ingestion/google/status', { auth: true }).catch(() => null),
       ]);
       setUploads(Array.isArray(historyData?.uploads) ? historyData.uploads : []);
       const sourcesList = Array.isArray(sourcesData?.sources) ? sourcesData.sources : [];
       setExternalSources(sourcesList);
-      if (sourcesList.length > 0) {
+      if (oauthData) {
+        setGoogleStatus(oauthData);
+      }
+      if (sourcesList.length > 0 || oauthData?.connected) {
         setDriveConnected(true);
       }
     } catch (err) {
@@ -181,15 +255,23 @@ function TelemetryUpload() {
 
     async function loadInitialState() {
       try {
-        const [historyData, sourcesData] = await Promise.all([
+        const [historyData, sourcesData, oauthData] = await Promise.all([
           apiRequest('/api/ingestion/history', { auth: true }),
           apiRequest('/api/ingestion/external-sources', { auth: true }),
+          apiRequest('/api/ingestion/google/status', { auth: true }).catch(() => null),
         ]);
         if (!ignore) {
           setUploads(Array.isArray(historyData?.uploads) ? historyData.uploads : []);
           const sourcesList = Array.isArray(sourcesData?.sources) ? sourcesData.sources : [];
           setExternalSources(sourcesList);
-          if (sourcesList.length > 0) {
+          if (oauthData) {
+            setGoogleStatus(oauthData);
+            if (oauthData.connected) {
+              setConnTargetMode('oauth');
+              loadGoogleDriveFolder('root', '');
+            }
+          }
+          if (sourcesList.length > 0 || oauthData?.connected) {
             setDriveConnected(true);
           }
         }
@@ -208,7 +290,7 @@ function TelemetryUpload() {
     return () => {
       ignore = true;
     };
-  }, []);
+  }, [loadGoogleDriveFolder]);
 
   useEffect(() => {
     const closeMenu = () => setOpenMenuId(null);
@@ -315,6 +397,125 @@ function TelemetryUpload() {
     }
   };
 
+  const handleConnectGoogleOAuth = async () => {
+    if (!canEditLogs) {
+      setError('Permission denied: Changing Logs authorization is required to link Google Drive.');
+      return;
+    }
+    if (!GOOGLE_CLIENT_ID) {
+      setError('VITE_GOOGLE_CLIENT_ID is missing in frontend/.env.');
+      return;
+    }
+    if (!googleStatus.client_secret_configured) {
+      setError(
+        'Add GOOGLE_CLIENT_SECRET in backend/.env and restart the backend server to enable OAuth Google Drive auto-sync.',
+      );
+      return;
+    }
+
+    setError('');
+    setSuccess('');
+    setConnectingGoogle(true);
+    try {
+      await loadGoogleGisScript();
+      const oauth2 = window.google?.accounts?.oauth2;
+      if (!oauth2?.initCodeClient) {
+        throw new Error('Google OAuth client failed to initialize.');
+      }
+
+      const codeClient = oauth2.initCodeClient({
+        client_id: GOOGLE_CLIENT_ID,
+        scope:
+          'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email',
+        ux_mode: 'popup',
+        access_type: 'offline',
+        prompt: 'consent',
+        callback: async (response) => {
+          if (response?.error) {
+            setError(`Google Sign-In failed: ${response.error}`);
+            setConnectingGoogle(false);
+            return;
+          }
+          if (!response?.code) {
+            setError('Google did not return an authorization code.');
+            setConnectingGoogle(false);
+            return;
+          }
+          try {
+            const exchanged = await apiRequest('/api/ingestion/google/exchange', {
+              method: 'POST',
+              auth: true,
+              body: { code: response.code, redirect_uri: 'postmessage' },
+            });
+            setSuccess(exchanged?.message || 'Google Drive connected for automated sync!');
+            setConnTargetMode('oauth');
+            setDriveFolderStack([{ id: 'root', name: 'My Drive' }]);
+            await fetchIngestionState();
+            await loadGoogleDriveFolder('root', '');
+          } catch (err) {
+            setError(err.message || 'Could not exchange Google authorization code.');
+          } finally {
+            setConnectingGoogle(false);
+          }
+        },
+        error_callback: () => {
+          setConnectingGoogle(false);
+        },
+      });
+      codeClient.requestCode();
+    } catch (err) {
+      setError(err.message || 'Failed to start Google OAuth flow.');
+      setConnectingGoogle(false);
+    }
+  };
+
+  const handleDisconnectGoogleOAuth = async () => {
+    if (!canEditLogs) return;
+    setError('');
+    setSuccess('');
+    setDisconnectingGoogle(true);
+    try {
+      const res = await apiRequest('/api/ingestion/google/disconnect', {
+        method: 'DELETE',
+        auth: true,
+      });
+      setDriveItems([]);
+      setSelectedDriveItem(null);
+      setDriveFolderStack([{ id: 'root', name: 'My Drive' }]);
+      setConnTargetMode('url');
+      setSuccess(res?.message || 'Google Drive account disconnected.');
+      await fetchIngestionState();
+    } catch (err) {
+      setError(err.message || 'Could not disconnect Google Drive account.');
+    } finally {
+      setDisconnectingGoogle(false);
+    }
+  };
+
+  const handleOpenDriveFolder = async (folderItem) => {
+    setDriveSearch('');
+    setDriveFolderStack((prev) => [...prev, { id: folderItem.id, name: folderItem.name }]);
+    await loadGoogleDriveFolder(folderItem.id, '');
+  };
+
+  const handleDriveBreadcrumbClick = async (index) => {
+    const targetCrumb = driveFolderStack[index];
+    if (!targetCrumb) return;
+    setDriveSearch('');
+    setDriveFolderStack((prev) => prev.slice(0, index + 1));
+    await loadGoogleDriveFolder(targetCrumb.id, '');
+  };
+
+  const handleSelectDriveItemForSync = (item) => {
+    setError('');
+    setSelectedDriveItem(item);
+    setConnProvider(item.kind === 'spreadsheet' ? 'google_sheets' : 'google_drive');
+    setConnTargetMode('oauth');
+    if (!connName.trim()) {
+      setConnName(item.name);
+    }
+  };
+
   const handleConnectExternalSource = async (e) => {
     e.preventDefault();
     if (!canEditLogs) {
@@ -326,13 +527,22 @@ function TelemetryUpload() {
     setSuccess('');
 
     const trimmedName = connName.trim();
-    const targetValue =
-      connProvider === 'google_drive' && connTargetMode === 'preset'
+    const isOAuthMode = connProvider !== 'external_url' && connTargetMode === 'oauth';
+    const targetValue = isOAuthMode
+      ? selectedDriveItem
+        ? `drive://${selectedDriveItem.id}`
+        : ''
+      : connProvider === 'google_drive' && connTargetMode === 'preset'
         ? connPresetFolder
         : connUrl.trim();
 
     if (!trimmedName) {
       setError('Please enter a connection name (e.g., SOC Firewall Drive).');
+      return;
+    }
+
+    if (isOAuthMode && !selectedDriveItem) {
+      setError('Please select a file, Google Sheet, or folder from the Google Drive browser above.');
       return;
     }
 
@@ -350,13 +560,21 @@ function TelemetryUpload() {
           name: trimmedName,
           provider: connProvider,
           source_target: targetValue,
+          file_name:
+            isOAuthMode && selectedDriveItem && selectedDriveItem.kind !== 'folder'
+              ? selectedDriveItem.name
+              : null,
           auto_sync_enabled: connAutoSync,
           sync_interval_minutes: Number(connInterval) || 15,
+          use_oauth: isOAuthMode,
+          drive_item_id: isOAuthMode ? selectedDriveItem.id : null,
+          drive_item_kind: isOAuthMode ? selectedDriveItem.kind : null,
         },
       });
       setDriveConnected(true);
       setConnName('');
       setConnUrl('');
+      setSelectedDriveItem(null);
       setSuccess(data?.message || 'External drive/sheet connected!');
       await fetchIngestionState();
     } catch (err) {
@@ -785,6 +1003,210 @@ function TelemetryUpload() {
       {/* TAB 2: Connect Multiple Drives & Google Sheets */}
       {activeTab === 'drive' && (
         <>
+          {/* Private Google OAuth 2.0 Account & Folder Browser */}
+          <section className="drive-panel-card" aria-label="Google Drive OAuth Automated Sync">
+            <div className="drive-panel-header">
+              <div className="drive-panel-title-wrap">
+                <GoogleDriveTriangleIcon size={30} />
+                <div>
+                  <h2 className="drive-panel-title">Private Google Drive &amp; Folder Auto-Sync (OAuth 2.0)</h2>
+                  <p className="drive-panel-subtitle">
+                    Sign in once with Google to browse private CSV/JSON files, Google Sheets, or folders for 24x7 automated sync.
+                  </p>
+                </div>
+              </div>
+              <span className={`drive-status-pill ${googleStatus.connected ? 'connected' : 'disconnected'}`}>
+                {googleStatus.connected
+                  ? `Connected: ${googleStatus.connection?.google_email || 'Google Drive'}`
+                  : 'OAuth Not Linked'}
+              </span>
+            </div>
+
+            {!googleStatus.connected ? (
+              <div className="oauth-connect-banner">
+                <div className="oauth-connect-copy">
+                  <div className="oauth-connect-title">
+                    <KeyRound size={16} aria-hidden="true" />
+                    <span>Connect Your Google Drive Account</span>
+                  </div>
+                  <p className="oauth-connect-text">
+                    {googleStatus.client_secret_configured
+                      ? 'Authorizes read-only Drive access and stores a secure refresh token so connected folders poll automatically.'
+                      : 'Setup step needed: add GOOGLE_CLIENT_SECRET in backend/.env (from your Google Cloud OAuth Client) and restart the backend to enable live OAuth.'}
+                  </p>
+                </div>
+                {canEditLogs && (
+                  <button
+                    type="button"
+                    className="drive-connect-btn"
+                    style={{ width: 'auto', padding: '0 18px' }}
+                    disabled={connectingGoogle}
+                    onClick={handleConnectGoogleOAuth}
+                  >
+                    <GoogleGIcon />
+                    <span>{connectingGoogle ? 'Connecting Google...' : 'Connect Google Account'}</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="drive-browser-wrap">
+                <div className="drive-browser-toolbar">
+                  <div className="drive-breadcrumbs" aria-label="Drive folder breadcrumbs">
+                    {driveFolderStack.map((crumb, idx) => (
+                      <span key={crumb.id} className="drive-crumb-item">
+                        {idx > 0 && <span className="drive-crumb-sep">/</span>}
+                        <button
+                          type="button"
+                          className={`drive-crumb-btn ${idx === driveFolderStack.length - 1 ? 'active' : ''}`}
+                          onClick={() => handleDriveBreadcrumbClick(idx)}
+                        >
+                          {crumb.name}
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="drive-browser-actions">
+                    <div className="drive-search-box">
+                      <Search size={14} color="#64748b" aria-hidden="true" />
+                      <input
+                        type="search"
+                        placeholder="Search Drive files..."
+                        value={driveSearch}
+                        onChange={(e) => setDriveSearch(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const cur = driveFolderStack[driveFolderStack.length - 1]?.id || 'root';
+                            loadGoogleDriveFolder(cur, driveSearch);
+                          }
+                        }}
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      className="drive-connect-btn"
+                      style={{ width: 'auto', height: '36px', padding: '0 12px', fontSize: '13px' }}
+                      disabled={loadingDriveFiles}
+                      onClick={() => {
+                        const cur = driveFolderStack[driveFolderStack.length - 1]?.id || 'root';
+                        loadGoogleDriveFolder(cur, driveSearch);
+                      }}
+                    >
+                      <RefreshCw size={14} aria-hidden="true" />
+                      <span>{loadingDriveFiles ? 'Loading...' : 'Refresh'}</span>
+                    </button>
+
+                    {canEditLogs && (
+                      <button
+                        type="button"
+                        className="action-menu-item danger"
+                        style={{
+                          width: 'auto',
+                          height: '36px',
+                          padding: '0 12px',
+                          border: '1px solid #fecaca',
+                          borderRadius: '8px',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          backgroundColor: '#fff5f5',
+                        }}
+                        disabled={disconnectingGoogle}
+                        onClick={handleDisconnectGoogleOAuth}
+                      >
+                        <LogOut size={14} aria-hidden="true" />
+                        <span>{disconnectingGoogle ? 'Disconnecting...' : 'Disconnect'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="drive-items-list">
+                  {loadingDriveFiles ? (
+                    <div className="uploads-empty">Loading Google Drive files &amp; folders...</div>
+                  ) : driveItems.length === 0 ? (
+                    <div className="uploads-empty">
+                      No folders, CSV, JSON, or Google Sheets found in this view.
+                    </div>
+                  ) : (
+                    driveItems.map((item) => {
+                      const isSelected = selectedDriveItem?.id === item.id;
+                      return (
+                        <div
+                          key={item.id}
+                          className={`drive-browser-row ${isSelected ? 'selected' : ''}`}
+                        >
+                          <div className="drive-browser-item-info">
+                            {item.is_folder ? (
+                              <Folder size={18} color="#2563eb" aria-hidden="true" />
+                            ) : item.kind === 'spreadsheet' ? (
+                              <FileSpreadsheet size={18} color="#16a34a" aria-hidden="true" />
+                            ) : (
+                              <FileText size={18} color="#475569" aria-hidden="true" />
+                            )}
+                            <div>
+                              <div className="drive-browser-item-name">{item.name}</div>
+                              <div className="drive-browser-item-meta">
+                                {item.is_folder
+                                  ? 'Folder (watches new & updated files)'
+                                  : item.kind === 'spreadsheet'
+                                    ? 'Google Sheet (auto CSV export)'
+                                    : `File${item.size_bytes ? ` • ${(item.size_bytes / 1024).toFixed(1)} KB` : ''}`}
+                                {item.modified_time ? ` • Updated ${formatUploadTime(item.modified_time)}` : ''}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="drive-browser-row-actions">
+                            {item.is_folder && (
+                              <button
+                                type="button"
+                                className="view-all-btn"
+                                onClick={() => handleOpenDriveFolder(item)}
+                              >
+                                Open
+                              </button>
+                            )}
+                            {canEditLogs && (
+                              <button
+                                type="button"
+                                className={isSelected ? 'choose-files-btn' : 'drive-connect-btn'}
+                                style={{ width: 'auto', height: '32px', padding: '0 12px', fontSize: '12.5px' }}
+                                onClick={() => handleSelectDriveItemForSync(item)}
+                              >
+                                {isSelected
+                                  ? 'Selected'
+                                  : item.is_folder
+                                    ? 'Select Folder'
+                                    : 'Select File'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {selectedDriveItem && (
+                  <div className="drive-selected-banner">
+                    <span>
+                      Selected for sync: <strong>{selectedDriveItem.name}</strong> (
+                      {selectedDriveItem.is_folder
+                        ? 'Private Folder'
+                        : selectedDriveItem.kind === 'spreadsheet'
+                          ? 'Private Google Sheet'
+                          : 'Private Drive File'}
+                      ) — complete schedule below and click <strong>Connect External Source</strong>.
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
           <section className="drive-panel-card" aria-label="Connect external drive or Google Sheet">
             <div className="drive-panel-header">
               <div className="drive-panel-title-wrap">
@@ -792,7 +1214,7 @@ function TelemetryUpload() {
                 <div>
                   <h2 className="drive-panel-title">Connect Multiple External Drives &amp; Google Sheets</h2>
                   <p className="drive-panel-subtitle">
-                    Connect shared Google Drive CSV/JSON links, Google Sheets URLs, or preset folders and automate recurring ingestion.
+                    Link private OAuth folders/files, shared Drive/Sheets URLs, or preset folders for recurring automated ingestion.
                   </p>
                 </div>
               </div>
@@ -825,7 +1247,13 @@ function TelemetryUpload() {
                   id="ext-conn-provider"
                   className="external-input"
                   value={connProvider}
-                  onChange={(e) => setConnProvider(e.target.value)}
+                  onChange={(e) => {
+                    const nextProvider = e.target.value;
+                    setConnProvider(nextProvider);
+                    if (nextProvider === 'external_url' && connTargetMode !== 'url') {
+                      setConnTargetMode('url');
+                    }
+                  }}
                   disabled={!canEditLogs}
                 >
                   <option value="google_drive">Google Drive</option>
@@ -834,10 +1262,10 @@ function TelemetryUpload() {
                 </select>
               </div>
 
-              {connProvider === 'google_drive' && (
+              {connProvider !== 'external_url' && (
                 <div className="external-field">
                   <label className="external-label" htmlFor="ext-drive-mode">
-                    Google Drive Input Mode
+                    Connection Input Mode
                   </label>
                   <select
                     id="ext-drive-mode"
@@ -846,8 +1274,13 @@ function TelemetryUpload() {
                     onChange={(e) => setConnTargetMode(e.target.value)}
                     disabled={!canEditLogs}
                   >
-                    <option value="url">Paste Shared Google Drive File Link</option>
-                    <option value="preset">Choose Built-In Demo Drive Folder</option>
+                    {googleStatus.connected && (
+                      <option value="oauth">Selected Private Drive Item (OAuth)</option>
+                    )}
+                    <option value="url">Paste Shared Google Link (Public Viewer)</option>
+                    {connProvider === 'google_drive' && (
+                      <option value="preset">Choose Built-In Demo Drive Folder</option>
+                    )}
                   </select>
                 </div>
               )}
@@ -878,7 +1311,23 @@ function TelemetryUpload() {
               </div>
 
               <div className="external-field external-field-full">
-                {connProvider === 'google_drive' && connTargetMode === 'preset' ? (
+                {connProvider !== 'external_url' && connTargetMode === 'oauth' ? (
+                  <div className="oauth-selected-field">
+                    <span className="external-label">Selected Private Drive File / Folder</span>
+                    <div className="oauth-selected-box">
+                      {selectedDriveItem ? (
+                        <span>
+                          <strong>{selectedDriveItem.name}</strong> ({selectedDriveItem.kind}) — ID:{' '}
+                          <code>{selectedDriveItem.id}</code>
+                        </span>
+                      ) : (
+                        <span className="external-hint">
+                          Click &ldquo;Select Folder&rdquo; or &ldquo;Select File&rdquo; in the Google Drive browser above.
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ) : connProvider === 'google_drive' && connTargetMode === 'preset' ? (
                   <>
                     <label className="external-label" htmlFor="ext-preset-select">
                       Select Demo Google Drive Folder
@@ -922,7 +1371,7 @@ function TelemetryUpload() {
                       disabled={!canEditLogs}
                     />
                     <span className="external-hint">
-                      Set link sharing to &ldquo;Anyone with the link → Viewer&rdquo; so CyberScope can automatically download &amp; validate CSV/JSON updates without OAuth popups.
+                      Set link sharing to &ldquo;Anyone with the link → Viewer&rdquo; for link mode, or connect your Google account above for private files &amp; folders.
                     </span>
                   </>
                 )}
@@ -989,6 +1438,11 @@ function TelemetryUpload() {
                         >
                           {getProviderLabel(src.provider)}
                         </span>
+                        {src.oauth_connected && (
+                          <span className="external-provider-badge sheets">
+                            Private OAuth ({src.drive_item_kind === 'folder' ? 'Folder' : 'File'})
+                          </span>
+                        )}
                         <span className="cs-pill cs-pill-info" style={{ fontSize: '11.5px', padding: '2px 9px' }}>
                           {src.auto_sync_enabled
                             ? `Auto: every ${src.sync_interval_minutes} min`

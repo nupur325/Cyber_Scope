@@ -73,7 +73,7 @@ function useVerifiedSession() {
 
     let isCancelled = false;
 
-    apiRequest('/api/auth/me', { auth: true })
+    apiRequest('/api/auth/me', { auth: true, timeoutMs: 5000 })
       .then((data) => {
         if (isCancelled) return;
         if (data?.user) {
