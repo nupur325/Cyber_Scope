@@ -138,7 +138,8 @@ def analyze_dataframe(
 
         if not valid_df.empty:
             now_utc = pd.Timestamp.now(tz="UTC")
-            future_count = int((valid_df["_ts"] > now_utc + pd.Timedelta(minutes=10)).sum())
+            future_mask = valid_df["_ts"] > now_utc + pd.Timedelta(minutes=10)
+            future_count = int(future_mask.sum())
             if future_count > 0:
                 findings.append(
                     {
@@ -146,11 +147,14 @@ def analyze_dataframe(
                         "category": "Bad date/time",
                         "severity": "Medium",
                         "title": f"{future_count:,} logs are dated in the future",
-                        "reason": f"{future_count:,} rows have timestamps ahead of the current UTC time.",
+                        "reason": f"{future_count:,} rows have timestamps ahead of the current UTC time (excluded from timeline and silence checks).",
                         "recommendation": "Check the system clock or timezone on the device creating these logs.",
                     }
                 )
+                # Exclude future timestamps so a few bad dates (e.g. 2030-01-01) don't stretch the chart or fake silent sources
+                valid_df = valid_df.loc[~future_mask].copy()
 
+        if not valid_df.empty:
             ts_min = valid_df["_ts"].min()
             ts_max = valid_df["_ts"].max()
             span_hours = max(0.0, (ts_max - ts_min).total_seconds() / 3600.0)
