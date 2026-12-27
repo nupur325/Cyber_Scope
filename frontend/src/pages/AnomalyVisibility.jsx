@@ -300,14 +300,14 @@ function AnomalyVisibility() {
             </div>
 
             <div className="figma-table-wrap">
-              <table className="figma-table">
+              <table className="figma-table" style={{ minWidth: '0', width: '100%' }}>
                 <thead>
                   <tr>
-                    <th>Issue</th>
-                    <th>What Happened &amp; What to Check</th>
-                    <th>Severity</th>
-                    <th>Status</th>
-                    <th style={{ textAlign: 'right' }}>Action</th>
+                    <th style={{ width: '24%' }}>Issue</th>
+                    <th style={{ width: '39%' }}>What Happened &amp; What to Check</th>
+                    <th style={{ width: '12%' }}>Severity</th>
+                    <th style={{ width: '11%' }}>Status</th>
+                    <th style={{ width: '14%', textAlign: 'right' }}>Action</th>
                   </tr>
                 </thead>
                 <tbody>
