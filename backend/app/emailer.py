@@ -1,8 +1,11 @@
 from email.message import EmailMessage
+import json
 import logging
 import os
 import smtplib
 from typing import Optional
+import urllib.error
+import urllib.request
 
 from dotenv import load_dotenv
 
@@ -13,12 +16,92 @@ load_dotenv()
 logger = logging.getLogger(__name__)
 
 
+def is_brevo_configured() -> bool:
+    """Return True when Brevo HTTPS API key is configured (works on Render free tier)."""
+    api_key = (os.getenv("BREVO_API_KEY") or "").strip()
+    sender = (
+        os.getenv("BREVO_SENDER_EMAIL")
+        or os.getenv("SMTP_FROM_EMAIL")
+        or os.getenv("SMTP_USER")
+        or ""
+    ).strip()
+    return bool(api_key and sender)
+
+
 def is_smtp_configured() -> bool:
-    """Return True when minimum SMTP credentials are configured in backend/.env."""
+    """Return True when Brevo HTTP API or SMTP credentials are configured."""
+    if is_brevo_configured():
+        return True
     host = (os.getenv("SMTP_HOST") or "").strip()
     user = (os.getenv("SMTP_USER") or "").strip()
     password = (os.getenv("SMTP_PASSWORD") or "").strip()
     return bool(host and user and password)
+
+
+def _send_brevo_message(
+    to_email: str,
+    subject: str,
+    body_text: str,
+    body_html: str,
+    preview_payload: Optional[dict] = None,
+) -> dict:
+    """Send transactional email over HTTPS (port 443) via Brevo REST API."""
+    api_key = (os.getenv("BREVO_API_KEY") or "").strip()
+    from_email = (
+        os.getenv("BREVO_SENDER_EMAIL")
+        or os.getenv("SMTP_FROM_EMAIL")
+        or os.getenv("SMTP_USER")
+        or ""
+    ).strip()
+    from_name = (os.getenv("SMTP_FROM_NAME") or "CyberScope Security").strip()
+
+    payload = json.dumps(
+        {
+            "sender": {"name": from_name, "email": from_email},
+            "to": [{"email": to_email}],
+            "subject": subject,
+            "htmlContent": body_html,
+            "textContent": body_text,
+        }
+    ).encode("utf-8")
+
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        method="POST",
+        headers={
+            "api-key": api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if 200 <= resp.status < 300:
+                return {
+                    "sent": True,
+                    "provider": "brevo",
+                    "detail": f"Email sent to {to_email} via Brevo API.",
+                    "preview": preview_payload,
+                }
+            raise RuntimeError(f"Unexpected HTTP {resp.status}")
+    except urllib.error.HTTPError as exc:
+        err_body = exc.read().decode("utf-8", errors="ignore")[:300]
+        logger.warning("Brevo email delivery failed for %s: HTTP %s %s", to_email, exc.code, err_body)
+        return {
+            "sent": False,
+            "provider": "preview",
+            "detail": f"Could not deliver email via Brevo (HTTP {exc.code}); using preview fallback.",
+            "preview": preview_payload,
+        }
+    except Exception as exc:
+        logger.warning("Brevo email delivery failed for %s: %s", to_email, exc)
+        return {
+            "sent": False,
+            "provider": "preview",
+            "detail": f"Could not deliver email via Brevo ({exc}); using preview fallback.",
+            "preview": preview_payload,
+        }
 
 
 def get_frontend_base_url() -> str:
@@ -32,7 +115,10 @@ def _send_smtp_message(
     body_html: str,
     preview_payload: Optional[dict] = None,
 ) -> dict:
-    """Shared SMTP sender supporting STARTTLS (587) / SSL (465) with preview fallback."""
+    """Shared email sender: prefers Brevo HTTPS API (port 443), else SMTP (587/465), else preview fallback."""
+    if is_brevo_configured():
+        return _send_brevo_message(to_email, subject, body_text, body_html, preview_payload=preview_payload)
+
     if not is_smtp_configured():
         return {
             "sent": False,
@@ -203,7 +289,13 @@ def send_smtp_test_email(to_email: str, full_name: str) -> dict:
 
 
 def mask_smtp_config_summary() -> Optional[dict]:
-    """Return safe non-secret SMTP status summary for Settings UI."""
+    """Return safe non-secret email status summary for Settings UI."""
+    if is_brevo_configured():
+        return {
+            "configured": True,
+            "host": "api.brevo.com (HTTPS)",
+            "port": "443",
+        }
     return {
         "configured": is_smtp_configured(),
         "host": (os.getenv("SMTP_HOST") or "smtp.gmail.com").strip(),
