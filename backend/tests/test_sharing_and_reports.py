@@ -158,12 +158,84 @@ class TestSharingAndPdfExcelReports(unittest.TestCase):
         self.assertTrue(xlsx_bytes.startswith(b"PK\x03\x04"))
 
         wb = load_workbook(BytesIO(xlsx_bytes))
-        self.assertEqual(wb.sheetnames, ["Summary", "Volume Trend", "Issues & Findings", "Uploads"])
+        self.assertEqual(wb.sheetnames, ["Dashboard", "Summary", "Volume Trend", "Issues & Findings", "Uploads", "Chart Data"])
+        self.assertEqual(wb.active.title, "Dashboard")
+        self.assertEqual(len(wb["Dashboard"]._charts), 5)
+        self.assertEqual(len(wb["Summary"]._charts), 0)
+        self.assertEqual(len(wb["Volume Trend"]._charts), 0)
+        self.assertEqual(len(wb["Uploads"]._charts), 0)
         summary_text = " ".join(
             str(c.value) for row in wb["Summary"].iter_rows() for c in row if c.value is not None
         )
         self.assertIn("alice_firewall.csv", summary_text)
         self.assertIn("Alice Analyst", summary_text)
+
+        # Generate Interactive Live Dashboard HTML report for that exact file
+        code_prev_x, prev_x = api_json(
+            "POST",
+            "/api/reports/preview-excel",
+            {
+                "report_format": "XLSX",
+                "time_range": "30d",
+                "target_user_id": emp_a["id"],
+                "upload_id": upload_id,
+                "save_to_db": False,
+            },
+            token=adm_token,
+        )
+        self.assertEqual(code_prev_x, 200, prev_x)
+        self.assertEqual(prev_x["active_sheet"], "Dashboard")
+        sheet_names = [s["name"] for s in prev_x["sheets"]]
+        self.assertEqual(
+            sheet_names,
+            ["Dashboard", "Summary", "Volume Trend", "Issues & Findings", "Uploads", "Chart Data"],
+        )
+        self.assertEqual(len(prev_x["sheets"][0]["charts"]), 5)
+        dp = prev_x.get("dashboard_preview")
+        self.assertIsInstance(dp, dict)
+        for key in (
+            "report_title",
+            "company_name",
+            "scope_label",
+            "generated_at_label",
+            "health_score",
+            "health_label",
+            "stats",
+            "quality_breakdown",
+            "issues_by_type",
+            "severity_breakdown",
+            "uploads",
+            "volume_series",
+        ):
+            self.assertIn(key, dp)
+        self.assertEqual(
+            [s["severity"] for s in dp["severity_breakdown"]],
+            ["Critical", "High", "Medium", "Low"],
+        )
+
+        code_html, html_headers, html_bytes = api_raw(
+            "POST",
+            "/api/reports/generate",
+            body={
+                "report_format": "HTML",
+                "time_range": "30d",
+                "target_user_id": emp_a["id"],
+                "upload_id": upload_id,
+                "save_to_db": True,
+            },
+            token=adm_token,
+        )
+        self.assertEqual(code_html, 200, html_bytes[:300])
+        self.assertTrue(html_headers.get("X-Report-Id") or html_headers.get("x-report-id"))
+        html_text = html_bytes.decode("utf-8")
+        self.assertIn("<!DOCTYPE html>", html_text)
+        self.assertIn("alice_firewall.csv", html_text)
+        self.assertIn("Alice Analyst", html_text)
+        self.assertIn("Log Activity Over Time vs Normal Range", html_text)
+        self.assertIn("Data Completeness Breakdown", html_text)
+        self.assertIn("Open Issues by Type", html_text)
+        self.assertIn("Issues by Severity", html_text)
+        self.assertIn("Analyzed Telemetry Files", html_text)
 
         # Admin revokes share -> Employee B immediately loses access again
         self.assertEqual(
