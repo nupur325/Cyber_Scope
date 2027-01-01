@@ -207,7 +207,7 @@ function Reports() {
             onClick={() => setExportModalOpen(true)}
           >
             <Plus size={17} aria-hidden="true" />
-            <span>Generate PDF / Excel</span>
+            <span>Generate Report</span>
           </button>
         </div>
       </div>
@@ -231,7 +231,7 @@ function Reports() {
           <div className="quality-kpi-body">
             <span className="quality-kpi-label">Archived Reports</span>
             <span className="quality-kpi-value">{reports.length}</span>
-            <span className="quality-kpi-trend">PDF &amp; Excel in Neon DB</span>
+            <span className="quality-kpi-trend">HTML, PDF &amp; Excel in Neon DB</span>
           </div>
         </div>
 
@@ -278,7 +278,7 @@ function Reports() {
               </thead>
               <tbody>
                 {reports.map((report) => {
-                  const canPreview = report.report_format === 'PDF';
+                  const canPreview = report.report_format === 'PDF' || report.report_format === 'HTML';
                   return (
                     <tr key={report.id}>
                       <td>
@@ -292,11 +292,25 @@ function Reports() {
                         <span
                           className="cs-pill cs-pill-completed"
                           style={{
-                            background: report.report_format === 'PDF' ? '#fef2f2' : '#ecfdf5',
-                            color: report.report_format === 'PDF' ? '#b91c1c' : '#047857',
+                            background:
+                              report.report_format === 'PDF'
+                                ? '#fef2f2'
+                                : report.report_format === 'HTML'
+                                  ? '#eff6ff'
+                                  : '#ecfdf5',
+                            color:
+                              report.report_format === 'PDF'
+                                ? '#b91c1c'
+                                : report.report_format === 'HTML'
+                                  ? '#1d4ed8'
+                                  : '#047857',
                           }}
                         >
-                          {report.report_format === 'XLSX' ? 'Excel (.xlsx)' : report.report_format}
+                          {report.report_format === 'XLSX'
+                            ? 'Excel (.xlsx)'
+                            : report.report_format === 'HTML'
+                              ? 'Dashboard (.html)'
+                              : report.report_format}
                         </span>
                       </td>
                       <td>
@@ -315,7 +329,7 @@ function Reports() {
                               onClick={() => handlePreviewReport(report)}
                             >
                               <ExternalLink size={13} aria-hidden="true" />
-                              <span>View PDF</span>
+                              <span>{report.report_format === 'HTML' ? 'View Dashboard' : 'View PDF'}</span>
                             </button>
                           )}
                           <button
