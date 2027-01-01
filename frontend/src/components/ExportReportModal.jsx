@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, FileSpreadsheet, FileText, Shield, X } from 'lucide-react';
+import { Activity, Download, FileSpreadsheet, FileText, Shield, X } from 'lucide-react';
 import { apiRequestBlob } from '../utils/api';
 import { saveBlobToDisk } from '../utils/reportGenerator';
 import '../styles/pages.css';
@@ -58,7 +58,7 @@ function ExportReportModal({
       });
 
       const match = /filename="?([^"]+)"?/i.exec(res.contentDisposition || '');
-      const ext = format === 'XLSX' ? 'xlsx' : 'pdf';
+      const ext = format === 'XLSX' ? 'xlsx' : format === 'HTML' ? 'html' : 'pdf';
       const fallbackName = `cyberscope-report-${timeRange}.${ext}`;
       const filename = match?.[1] || fallbackName;
 
@@ -68,7 +68,7 @@ function ExportReportModal({
         format,
         savedName: filename,
         archivedInDb: saveToDb && Boolean(res.reportId),
-        previewBlob: format === 'PDF' ? res.blob : null,
+        previewBlob: format === 'PDF' || format === 'HTML' ? res.blob : null,
       });
       onClose();
     } catch (err) {
@@ -149,13 +149,13 @@ function ExportReportModal({
 
           <div className="figma-form-field">
             <span className="figma-form-label">Choose Format</span>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
               <button
                 type="button"
                 onClick={() => setFormat('PDF')}
                 style={{
                   textAlign: 'left',
-                  padding: '12px',
+                  padding: '10px',
                   borderRadius: '9px',
                   border: format === 'PDF' ? '2px solid #1e6dde' : '1px solid #d5ddec',
                   backgroundColor: format === 'PDF' ? '#f0f6ff' : '#ffffff',
@@ -165,12 +165,12 @@ function ExportReportModal({
                   gap: '4px',
                 }}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700, fontSize: '13.5px', color: '#14213d' }}>
-                  <FileText size={16} color={format === 'PDF' ? '#1656d6' : '#64748b'} />
-                  Visual PDF (.pdf)
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, fontSize: '13px', color: '#14213d' }}>
+                  <FileText size={15} color={format === 'PDF' ? '#1656d6' : '#64748b'} />
+                  Visual PDF
                 </span>
-                <span style={{ fontSize: '11.5px', color: '#475569' }}>
-                  Charts, pie/bar diagrams, health score &amp; issue tables.
+                <span style={{ fontSize: '11px', color: '#475569' }}>
+                  Charts, pie/bar &amp; tables (.pdf)
                 </span>
               </button>
 
@@ -179,7 +179,7 @@ function ExportReportModal({
                 onClick={() => setFormat('XLSX')}
                 style={{
                   textAlign: 'left',
-                  padding: '12px',
+                  padding: '10px',
                   borderRadius: '9px',
                   border: format === 'XLSX' ? '2px solid #047857' : '1px solid #d5ddec',
                   backgroundColor: format === 'XLSX' ? '#ecfdf5' : '#ffffff',
@@ -189,12 +189,36 @@ function ExportReportModal({
                   gap: '4px',
                 }}
               >
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 700, fontSize: '13.5px', color: '#14213d' }}>
-                  <FileSpreadsheet size={16} color={format === 'XLSX' ? '#047857' : '#64748b'} />
-                  Excel (.xlsx)
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, fontSize: '13px', color: '#14213d' }}>
+                  <FileSpreadsheet size={15} color={format === 'XLSX' ? '#047857' : '#64748b'} />
+                  Excel
                 </span>
-                <span style={{ fontSize: '11.5px', color: '#475569' }}>
-                  Styled 4-sheet workbook + embedded trend chart.
+                <span style={{ fontSize: '11px', color: '#475569' }}>
+                  4 sheets + line chart (.xlsx)
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setFormat('HTML')}
+                style={{
+                  textAlign: 'left',
+                  padding: '10px',
+                  borderRadius: '9px',
+                  border: format === 'HTML' ? '2px solid #4f46e5' : '1px solid #d5ddec',
+                  backgroundColor: format === 'HTML' ? '#eef2ff' : '#ffffff',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontWeight: 700, fontSize: '13px', color: '#14213d' }}>
+                  <Activity size={15} color={format === 'HTML' ? '#4f46e5' : '#64748b'} />
+                  HTML
+                </span>
+                <span style={{ fontSize: '11px', color: '#475569' }}>
+                  Interactive browser report (.html)
                 </span>
               </button>
             </div>
@@ -267,7 +291,9 @@ function ExportReportModal({
                   ? 'Generating...'
                   : format === 'XLSX'
                     ? 'Download Excel'
-                    : 'Download Visual PDF'}
+                    : format === 'HTML'
+                      ? 'Download Interactive HTML'
+                      : 'Download Visual PDF'}
               </span>
             </button>
           </div>

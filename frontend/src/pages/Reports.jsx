@@ -207,7 +207,7 @@ function Reports() {
             onClick={() => setExportModalOpen(true)}
           >
             <Plus size={17} aria-hidden="true" />
-            <span>Generate PDF / Excel</span>
+            <span>Generate Report</span>
           </button>
         </div>
       </div>
@@ -278,7 +278,7 @@ function Reports() {
               </thead>
               <tbody>
                 {reports.map((report) => {
-                  const canPreview = report.report_format === 'PDF';
+                  const canPreview = report.report_format === 'PDF' || report.report_format === 'HTML';
                   return (
                     <tr key={report.id}>
                       <td>
@@ -292,11 +292,25 @@ function Reports() {
                         <span
                           className="cs-pill cs-pill-completed"
                           style={{
-                            background: report.report_format === 'PDF' ? '#fef2f2' : '#ecfdf5',
-                            color: report.report_format === 'PDF' ? '#b91c1c' : '#047857',
+                            background:
+                              report.report_format === 'PDF'
+                                ? '#fef2f2'
+                                : report.report_format === 'HTML'
+                                  ? '#eef2ff'
+                                  : '#ecfdf5',
+                            color:
+                              report.report_format === 'PDF'
+                                ? '#b91c1c'
+                                : report.report_format === 'HTML'
+                                  ? '#4338ca'
+                                  : '#047857',
                           }}
                         >
-                          {report.report_format === 'XLSX' ? 'Excel (.xlsx)' : report.report_format}
+                          {report.report_format === 'XLSX'
+                            ? 'Excel (.xlsx)'
+                            : report.report_format === 'HTML'
+                              ? 'Interactive HTML'
+                              : report.report_format}
                         </span>
                       </td>
                       <td>
@@ -315,7 +329,7 @@ function Reports() {
                               onClick={() => handlePreviewReport(report)}
                             >
                               <ExternalLink size={13} aria-hidden="true" />
-                              <span>View PDF</span>
+                              <span>{report.report_format === 'HTML' ? 'Open' : 'View PDF'}</span>
                             </button>
                           )}
                           <button
@@ -357,9 +371,9 @@ function Reports() {
           uploads={uploads}
           onExportComplete={async (res) => {
             setStatusMsg(
-              `Generated ${res.format === 'XLSX' ? 'Excel' : 'PDF'} report '${res.savedName}'${
-                res.archivedInDb ? ' and saved in Reports History.' : '.'
-              }`,
+              `Generated ${
+                res.format === 'XLSX' ? 'Excel' : res.format === 'HTML' ? 'Interactive HTML' : 'PDF'
+              } report '${res.savedName}'${res.archivedInDb ? ' and saved in Reports History.' : '.'}`,
             );
             await loadData();
           }}
