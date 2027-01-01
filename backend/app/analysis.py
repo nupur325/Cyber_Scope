@@ -294,7 +294,11 @@ def get_analysis_overview(
                 entry["anomaly"] = True
                 entry["anomalyType"] = entry["anomalyType"] or b.anomaly_type
 
-    volume_series = [merged_buckets[k] for k in sorted(merged_buckets.keys())][-48:]
+    now_cutoff = datetime.now(timezone.utc) + timedelta(days=2)
+    sorted_keys = sorted(merged_buckets.keys())
+    realistic_keys = [k for k in sorted_keys if k <= now_cutoff]
+    chosen_keys = realistic_keys if realistic_keys else sorted_keys
+    volume_series = [merged_buckets[k] for k in chosen_keys][-48:]
 
     connected_sources = (
         db.query(ExternalDriveSource)

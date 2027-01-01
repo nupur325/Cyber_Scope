@@ -1,6 +1,7 @@
 """Report generation (Visual PDF & styled Excel), archiving, upload, and download APIs backed by cs_reports."""
 
 from datetime import datetime, timezone
+from io import BytesIO
 import json
 import os
 import re
@@ -8,6 +9,8 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
+from openpyxl import load_workbook
+from openpyxl.utils import get_column_letter
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -180,13 +183,41 @@ def list_reports(
     }
 
 
-@router.post("/generate")
-def generate_report_file(
-    payload: GenerateReportRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """Generate a real Excel (.xlsx) or visual PDF (.pdf) report with full uploader/analyst attribution."""
+def _format_excel_cell_display(cell) -> str:
+    val = cell.value
+    if val is None:
+        return ""
+    fmt = str(cell.number_format or "")
+    if isinstance(val, bool):
+        return "TRUE" if val else "FALSE"
+    if isinstance(val, (int, float)):
+        if "%" in fmt:
+            decimals = 1 if ".0%" in fmt else 0
+            return f"{val * 100:.{decimals}f}%"
+        if "#,##0" in fmt:
+            if isinstance(val, float) and not val.is_integer():
+                return f"{val:,.1f}"
+            return f"{int(round(val)):,}"
+        if fmt == "0.0":
+            return f"{val:.1f}"
+        if isinstance(val, float) and val.is_integer():
+            return str(int(val))
+        return str(val)
+    return str(val)
+
+
+def _excel_hex(color_obj) -> str:
+    if not color_obj or getattr(color_obj, "type", None) != "rgb":
+        return ""
+    rgb = str(getattr(color_obj, "rgb", "") or "").strip()
+    if len(rgb) == 8 and rgb not in ("00000000",):
+        return f"#{rgb[2:]}"
+    if len(rgb) == 6:
+        return f"#{rgb}"
+    return ""
+
+
+def _prepare_report_context(payload: GenerateReportRequest, request: Request, db: Session) -> dict:
     actor_id = get_actor_user_id(request)
     actor_access = require_permission(actor_id, "view_logs", db)
     actor_user = db.query(User).filter(User.id == actor_id).first()
@@ -196,7 +227,6 @@ def generate_report_file(
         fmt = "XLSX"
     if fmt not in ("PDF", "XLSX", "HTML"):
         raise HTTPException(status_code=400, detail="Choose 'PDF', 'XLSX' (Excel), or 'HTML' format.")
-
     overview = get_analysis_overview(
         request=request,
         range_key=payload.time_range,
@@ -216,7 +246,6 @@ def generate_report_file(
         copy_u["uploaded_at_label"] = _fmt_dt(u.get("created_at"))
         uploads.append(copy_u)
 
-    # Accurate metadata header for single-file vs multi-file report
     if payload.upload_id is not None and uploads:
         u0 = uploads[0]
         files_label = u0["file_name"]
@@ -273,6 +302,171 @@ def generate_report_file(
         "findings": overview.get("findings") or [],
         "uploads": uploads,
     }
+    return {
+        "actor_id": actor_id,
+        "actor_access": actor_access,
+        "owner_user_id": owner_user_id,
+        "clean_title": clean_title,
+        "scope_label": scope_label,
+        "files_label": files_label,
+        "uploaded_at_label": uploaded_at_label,
+        "analyzed_by_label": analyzed_by_label,
+        "overview": overview,
+        "report_data": report_data,
+    }
+
+
+@router.post("/preview-excel")
+def preview_excel_report(
+    payload: GenerateReportRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Build the real .xlsx workbook and return a structured sheet-by-sheet preview (not saved to DB)."""
+    ctx = _prepare_report_context(payload, request, db)
+    xlsx_bytes = build_excel_report(ctx["report_data"])
+    wb = load_workbook(BytesIO(xlsx_bytes), data_only=False)
+
+    max_preview_rows = 120
+    sheets = []
+    for name in wb.sheetnames:
+        ws = wb[name]
+        # Track merged cell spans so rendered grid matches Excel cleanly
+        merged_skip: set[tuple[int, int]] = set()
+        merged_span: dict[tuple[int, int], tuple[int, int]] = {}
+        for m_range in ws.merged_cells.ranges:
+            rowspan = m_range.max_row - m_range.min_row + 1
+            colspan = m_range.max_col - m_range.min_col + 1
+            merged_span[(m_range.min_row, m_range.min_col)] = (rowspan, colspan)
+            for rr in range(m_range.min_row, m_range.max_row + 1):
+                for cc in range(m_range.min_col, m_range.max_col + 1):
+                    if (rr, cc) != (m_range.min_row, m_range.min_col):
+                        merged_skip.add((rr, cc))
+
+        max_col = min(max(ws.max_column or 1, 1), 20)
+        total_rows = ws.max_row or 0
+        row_limit = min(total_rows, max_preview_rows)
+
+        # Tighten right edge to last column that actually has content/style
+        last_used_col = 1
+        for rr in range(1, row_limit + 1):
+            for cc in range(1, max_col + 1):
+                cell = ws.cell(rr, cc)
+                if cell.value is not None or _excel_hex(cell.fill.fgColor):
+                    if cc > last_used_col:
+                        last_used_col = cc
+        max_col = last_used_col
+
+        rows_out = []
+        for rr in range(1, row_limit + 1):
+            row_cells = []
+            has_any = False
+            for cc in range(1, max_col + 1):
+                if (rr, cc) in merged_skip:
+                    continue
+                cell = ws.cell(rr, cc)
+                text_val = _format_excel_cell_display(cell)
+                bg = _excel_hex(cell.fill.fgColor)
+                if text_val or bg:
+                    has_any = True
+                fg = _excel_hex(cell.font.color)
+                span = merged_span.get((rr, cc), (1, 1))
+                row_cells.append(
+                    {
+                        "c": cc,
+                        "v": text_val,
+                        "rs": span[0],
+                        "cs": span[1],
+                        "bg": bg,
+                        "fg": fg,
+                        "b": bool(cell.font.bold),
+                        "i": bool(cell.font.italic),
+                        "al": (cell.alignment.horizontal or ""),
+                        "sz": int(cell.font.size) if cell.font.size else 10,
+                    }
+                )
+            rows_out.append({"r": rr, "empty": not has_any, "cells": row_cells})
+
+        # Trim trailing completely empty rows
+        while rows_out and rows_out[-1]["empty"]:
+            rows_out.pop()
+
+        chart_infos = []
+        for idx_ch, ch in enumerate(ws._charts, 1):
+            ch_type = type(ch).__name__
+            if ch_type == "BarChart":
+                ch_type = "Horizontal Stacked Bar" if getattr(ch, "type", "") == "bar" else "Vertical Column Chart"
+            elif ch_type == "DoughnutChart":
+                ch_type = "Doughnut / Pie Chart"
+            elif ch_type == "LineChart":
+                ch_type = "Line Trend Chart"
+            chart_infos.append(f"Chart {idx_ch}: {ch_type}")
+
+        sheets.append(
+            {
+                "name": name,
+                "columns": [get_column_letter(i) for i in range(1, max_col + 1)],
+                "rows": rows_out,
+                "charts": chart_infos,
+                "truncated": total_rows > max_preview_rows,
+                "total_rows": total_rows,
+            }
+        )
+
+    rd = ctx["report_data"]
+    sev_levels = ("Critical", "High", "Medium", "Low")
+    sev_counts = dict.fromkeys(sev_levels, 0)
+    for f in rd.get("findings") or []:
+        if str(f.get("status", "Open")) != "Resolved":
+            sv = str(f.get("severity") or "Low")
+            sev_counts[sv if sv in sev_counts else "Low"] += 1
+
+    return {
+        "report_title": ctx["clean_title"],
+        "active_sheet": wb.active.title,
+        "sheets": sheets,
+        "dashboard_preview": {
+            "report_title": rd.get("report_title"),
+            "company_name": rd.get("company_name"),
+            "scope_label": rd.get("scope_label"),
+            "generated_at_label": rd.get("generated_at_label"),
+            "health_score": rd.get("health_score"),
+            "health_label": rd.get("health_label"),
+            "stats": rd.get("stats") or {},
+            "quality_breakdown": rd.get("quality_breakdown") or {},
+            "issues_by_type": rd.get("issues_by_type") or [],
+            "severity_breakdown": [{"severity": k, "count": sev_counts[k]} for k in sev_levels],
+            "uploads": sorted(rd.get("uploads") or [], key=lambda u: -int(u.get("total_records", 0)))[:8],
+            "volume_series": rd.get("volume_series") or [],
+        },
+    }
+
+
+
+@router.post("/generate")
+def generate_report_file(
+    payload: GenerateReportRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Generate a real Excel (.xlsx), interactive HTML (.html), or visual PDF (.pdf) report."""
+    fmt = (payload.report_format or "PDF").strip().upper()
+    if fmt == "EXCEL":
+        fmt = "XLSX"
+    if fmt not in ("PDF", "XLSX", "HTML"):
+        raise HTTPException(status_code=400, detail="Choose 'HTML', 'PDF', or 'XLSX' (Excel) format.")
+
+    ctx = _prepare_report_context(payload, request, db)
+    report_data = ctx["report_data"]
+    clean_title = ctx["clean_title"]
+    actor_id = ctx["actor_id"]
+    actor_access = ctx["actor_access"]
+    owner_user_id = ctx["owner_user_id"]
+    scope_label = ctx["scope_label"]
+    overview = ctx["overview"]
+    files_label = ctx["files_label"]
+    uploaded_at_label = ctx["uploaded_at_label"]
+    analyzed_by_label = ctx["analyzed_by_label"]
 
     if fmt == "XLSX":
         file_bytes = build_excel_report(report_data)
@@ -284,7 +478,7 @@ def generate_report_file(
         file_bytes = build_pdf_report(report_data)
         ext = "pdf"
 
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d_%H%M%S")
     slug = re.sub(r"[^A-Za-z0-9_-]+", "_", clean_title).strip("_").lower()[:48] or "cyberscope_report"
     filename = _safe_filename(f"{slug}_{stamp}.{ext}", fallback_ext=ext)
 

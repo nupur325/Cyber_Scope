@@ -231,7 +231,7 @@ function Reports() {
           <div className="quality-kpi-body">
             <span className="quality-kpi-label">Archived Reports</span>
             <span className="quality-kpi-value">{reports.length}</span>
-            <span className="quality-kpi-trend">PDF &amp; Excel in Neon DB</span>
+            <span className="quality-kpi-trend">HTML, PDF &amp; Excel in Neon DB</span>
           </div>
         </div>
 
@@ -296,20 +296,20 @@ function Reports() {
                               report.report_format === 'PDF'
                                 ? '#fef2f2'
                                 : report.report_format === 'HTML'
-                                  ? '#eef2ff'
+                                  ? '#eff6ff'
                                   : '#ecfdf5',
                             color:
                               report.report_format === 'PDF'
                                 ? '#b91c1c'
                                 : report.report_format === 'HTML'
-                                  ? '#4338ca'
+                                  ? '#1d4ed8'
                                   : '#047857',
                           }}
                         >
                           {report.report_format === 'XLSX'
                             ? 'Excel (.xlsx)'
                             : report.report_format === 'HTML'
-                              ? 'Interactive HTML'
+                              ? 'Dashboard (.html)'
                               : report.report_format}
                         </span>
                       </td>
@@ -329,7 +329,7 @@ function Reports() {
                               onClick={() => handlePreviewReport(report)}
                             >
                               <ExternalLink size={13} aria-hidden="true" />
-                              <span>{report.report_format === 'HTML' ? 'Open' : 'View PDF'}</span>
+                              <span>{report.report_format === 'HTML' ? 'View Dashboard' : 'View PDF'}</span>
                             </button>
                           )}
                           <button

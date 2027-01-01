@@ -25,6 +25,8 @@ function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [globalSearch, setGlobalSearch] = useState('');
   const [logoutModalOpen, setLogoutModalOpen] = useState(false);
 
   useEffect(() => {
@@ -80,6 +82,7 @@ function Layout() {
 
       <Sidebar
         isOpen={sidebarOpen}
+        isCollapsed={sidebarCollapsed}
         onClose={() => setSidebarOpen(false)}
         onLogoutClick={() => setLogoutModalOpen(true)}
       />
@@ -90,10 +93,13 @@ function Layout() {
           title={meta.title}
           isMenuOpen={sidebarOpen}
           onMenuClick={() => setSidebarOpen((prev) => !prev)}
+          onToggleCollapse={() => setSidebarCollapsed((prev) => !prev)}
+          globalSearch={globalSearch}
+          onGlobalSearchChange={setGlobalSearch}
         />
 
         <main className="page-content">
-          <Outlet />
+          <Outlet context={{ globalSearch, setGlobalSearch }} />
         </main>
       </div>
 

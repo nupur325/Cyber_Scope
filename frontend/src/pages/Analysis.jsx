@@ -26,11 +26,15 @@ import { apiRequest } from '../utils/api';
 import '../styles/pages.css';
 
 function QualityDonutChart({ completePct, missingPct, invalidPct }) {
+  const [hoveredSegment, setHoveredSegment] = useState(null);
   const radius = 66;
   const circumference = 2 * Math.PI * radius;
   const completeLen = (Math.max(0, completePct) / 100) * circumference;
   const missingLen = (Math.max(0, missingPct) / 100) * circumference;
   const invalidLen = (Math.max(0, invalidPct) / 100) * circumference;
+
+  const displayPct = hoveredSegment ? `${hoveredSegment.pct}%` : `${completePct}%`;
+  const displayLbl = hoveredSegment ? hoveredSegment.label : 'Complete Data';
 
   return (
     <div className="quality-donut-wrap">
@@ -46,7 +50,12 @@ function QualityDonutChart({ completePct, missingPct, invalidPct }) {
             strokeWidth="22"
             strokeDasharray={`${completeLen} ${circumference}`}
             strokeDashoffset={0}
-          />
+            style={{ cursor: 'pointer' }}
+            onMouseEnter={() => setHoveredSegment({ label: 'Complete Data', pct: completePct })}
+            onMouseLeave={() => setHoveredSegment(null)}
+          >
+            <title>{`Complete & valid: ${completePct}%`}</title>
+          </circle>
           <circle
             cx="88"
             cy="88"
@@ -56,7 +65,12 @@ function QualityDonutChart({ completePct, missingPct, invalidPct }) {
             strokeWidth="22"
             strokeDasharray={`${missingLen} ${circumference}`}
             strokeDashoffset={-completeLen}
-          />
+            style={{ cursor: 'pointer' }}
+            onMouseEnter={() => setHoveredSegment({ label: 'Blank Fields', pct: missingPct })}
+            onMouseLeave={() => setHoveredSegment(null)}
+          >
+            <title>{`Blank fields: ${missingPct}%`}</title>
+          </circle>
           <circle
             cx="88"
             cy="88"
@@ -66,16 +80,17 @@ function QualityDonutChart({ completePct, missingPct, invalidPct }) {
             strokeWidth="22"
             strokeDasharray={`${invalidLen} ${circumference}`}
             strokeDashoffset={-(completeLen + missingLen)}
-          />
+            style={{ cursor: 'pointer' }}
+            onMouseEnter={() => setHoveredSegment({ label: 'Bad Date/Time', pct: invalidPct })}
+            onMouseLeave={() => setHoveredSegment(null)}
+          >
+            <title>{`Bad date/time: ${invalidPct}%`}</title>
+          </circle>
         </g>
       </svg>
       <div className="quality-donut-center">
-        <span className="quality-donut-pct">{completePct}%</span>
-        <span className="quality-donut-sub">
-          Complete
-          <br />
-          Data
-        </span>
+        <span className="quality-donut-pct">{displayPct}</span>
+        <span className="quality-donut-sub">{displayLbl}</span>
       </div>
     </div>
   );
