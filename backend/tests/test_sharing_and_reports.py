@@ -165,6 +165,26 @@ class TestSharingAndPdfExcelReports(unittest.TestCase):
         self.assertIn("alice_firewall.csv", summary_text)
         self.assertIn("Alice Analyst", summary_text)
 
+        # Generate Interactive HTML report from live backend analysis data
+        code_html, html_headers, html_bytes = api_raw(
+            "POST",
+            "/api/reports/generate",
+            body={
+                "report_format": "HTML",
+                "time_range": "30d",
+                "target_user_id": emp_a["id"],
+                "upload_id": upload_id,
+                "save_to_db": True,
+            },
+            token=adm_token,
+        )
+        self.assertEqual(code_html, 200, html_bytes[:300])
+        html_text = html_bytes.decode("utf-8")
+        self.assertIn("<!DOCTYPE html>", html_text)
+        self.assertIn("alice_firewall.csv", html_text)
+        self.assertIn("Alice Analyst", html_text)
+        self.assertTrue(html_headers.get("X-Report-Id") or html_headers.get("x-report-id"))
+
         # Admin revokes share -> Employee B immediately loses access again
         self.assertEqual(
             api_json("PUT", f"/api/access/users/{emp_a['id']}/shares", {"viewer_user_ids": []}, token=adm_token)[0],
