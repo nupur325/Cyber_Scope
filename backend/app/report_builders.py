@@ -1,6 +1,8 @@
 """Server-side Excel (.xlsx) and Visual Diagrammatic PDF (.pdf) report builders for CyberScope."""
 
+from html import escape as html_escape
 from io import BytesIO
+import json
 from xml.sax.saxutils import escape as xml_escape
 
 from openpyxl import Workbook
@@ -669,3 +671,277 @@ def build_pdf_report(data: dict) -> bytes:
 
     doc.build(story, onFirstPage=_draw_page_chrome, onLaterPages=_draw_page_chrome)
     return buf.getvalue()
+
+
+def build_html_report(data: dict) -> bytes:
+    """Build a standalone, offline-ready Interactive HTML report from live analysis data."""
+    safe_json = json.dumps(data).replace("</", "<\\/").replace("<", "\\u003c")
+    title = html_escape(str(data.get("report_title") or "CyberScope Telemetry Report"))
+    company = html_escape(str(data.get("company_name") or "CyberScope Workspace"))
+    files_lbl = html_escape(str(data.get("files_label") or "Uploaded Files"))
+    uploaded_lbl = html_escape(str(data.get("uploaded_at_label") or "—"))
+    by_lbl = html_escape(str(data.get("analyzed_by_label") or "Team Member"))
+    gen_lbl = html_escape(str(data.get("generated_at_label") or "—"))
+    scope_lbl = html_escape(str(data.get("scope_label") or "All files"))
+    takeaway = html_escape(str(data.get("takeaway") or ""))
+    stats = data.get("stats") or {}
+    tone = "critical" if stats.get("critical_issues", 0) > 0 else "warning" if stats.get("open_issues", 0) > 0 else "healthy"
+
+    html_doc = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>{title} — CyberScope Interactive Report</title>
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif; background: #f4f6f9; color: #0f172a; line-height: 1.45; }}
+  .topbar {{ background: #162a4b; color: #fff; padding: 18px 28px; border-bottom: 4px solid #1f6feb; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }}
+  .topbar h1 {{ margin: 0; font-size: 20px; }}
+  .topbar p {{ margin: 3px 0 0; font-size: 13px; color: #bfdbfe; }}
+  .print-btn {{ background: #fff; color: #162a4b; border: none; border-radius: 7px; padding: 8px 14px; font-weight: 700; cursor: pointer; font-size: 13px; }}
+  .wrap {{ max-width: 1200px; margin: 20px auto 36px; padding: 0 20px; display: flex; flex-direction: column; gap: 16px; }}
+  .meta-grid {{ background: #fff; border: 1px solid #d5deee; border-radius: 10px; padding: 14px 18px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 18px; font-size: 13px; }}
+  .meta-k {{ color: #64748b; font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }}
+  .meta-v {{ color: #0f172a; font-weight: 600; margin-top: 2px; word-break: break-word; }}
+  .banner {{ padding: 12px 16px; border-radius: 10px; font-size: 14px; font-weight: 600; border: 1px solid #cbd5e1; }}
+  .banner.healthy {{ background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }}
+  .banner.warning {{ background: #fffbeb; border-color: #fde68a; color: #92400e; }}
+  .banner.critical {{ background: #fef2f2; border-color: #fecaca; color: #991b1b; }}
+  .kpis {{ display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }}
+  .kpi {{ background: #fff; border: 1px solid #d5deee; border-radius: 10px; padding: 12px 14px; text-align: center; }}
+  .kpi-lbl {{ font-size: 11.5px; color: #64748b; font-weight: 600; }}
+  .kpi-val {{ font-size: 21px; font-weight: 800; color: #0f172a; margin-top: 4px; }}
+  .kpi-val.danger {{ color: #b91c1c; }}
+  .card {{ background: #fff; border: 1px solid #d5deee; border-radius: 10px; padding: 16px 18px; }}
+  .card h2 {{ margin: 0 0 6px; font-size: 16px; color: #162a4b; }}
+  .sub {{ font-size: 12.5px; color: #64748b; margin-bottom: 10px; }}
+  .two-col {{ display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }}
+  .legend {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }}
+  .leg-btn {{ border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }}
+  .leg-btn.off {{ opacity: 0.4; }}
+  .sw {{ width: 10px; height: 10px; border-radius: 2px; display: inline-block; }}
+  .chart-box {{ position: relative; }}
+  svg.chart {{ width: 100%; height: auto; display: block; }}
+  .tip {{ position: absolute; display: none; pointer-events: none; background: #10203a; color: #fff; padding: 8px 11px; border-radius: 8px; font-size: 12px; z-index: 20; box-shadow: 0 8px 20px rgba(0,0,0,0.2); min-width: 170px; }}
+  .controls {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }}
+  .search {{ height: 34px; padding: 0 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 13px; min-width: 220px; }}
+  .chip {{ border: 1px solid #cbd5e1; background: #fff; color: #334155; padding: 5px 11px; border-radius: 999px; font-size: 12px; font-weight: 600; cursor: pointer; }}
+  .chip.active {{ background: #162a4b; color: #fff; border-color: #162a4b; }}
+  .tbl-wrap {{ overflow-x: auto; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th {{ text-align: left; background: #f1f5f9; color: #1e293b; font-size: 11.5px; text-transform: uppercase; padding: 9px 10px; border-bottom: 1px solid #d5deee; }}
+  td {{ padding: 9px 10px; border-bottom: 1px solid #eef2f9; vertical-align: top; }}
+  .pill {{ display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 700; }}
+  .sev-Critical {{ background: #fee2e2; color: #991b1b; }}
+  .sev-High {{ background: #ffedd5; color: #9a3412; }}
+  .sev-Medium {{ background: #fef9c3; color: #854d0e; }}
+  .sev-Low {{ background: #dbeafe; color: #1e40af; }}
+  .st-Resolved {{ background: #dcfce7; color: #166534; }}
+  .st-Open {{ background: #eff6ff; color: #1d4ed8; }}
+  .bar-row {{ margin-bottom: 9px; }}
+  .bar-head {{ display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 3px; }}
+  .bar-track {{ height: 9px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }}
+  .bar-fill {{ height: 100%; border-radius: 999px; }}
+  @media (max-width: 860px) {{ .meta-grid, .two-col {{ grid-template-columns: 1fr; }} .kpis {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
+  @media print {{ .print-btn, .controls, .legend {{ display: none !important; }} .card {{ break-inside: avoid; }} }}
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>CyberScope — {title}</h1>
+      <p>Interactive Security Telemetry Health &amp; Visibility Report</p>
+    </div>
+    <button type="button" class="print-btn" onclick="window.print()">Print / Save PDF</button>
+  </header>
+  <main class="wrap">
+    <section class="meta-grid">
+      <div><div class="meta-k">File(s) Analyzed</div><div class="meta-v">{files_lbl}</div></div>
+      <div><div class="meta-k">Uploaded Date &amp; Time</div><div class="meta-v">{uploaded_lbl}</div></div>
+      <div><div class="meta-k">Analysis Done By</div><div class="meta-v">{by_lbl}</div></div>
+      <div><div class="meta-k">Company</div><div class="meta-v">{company}</div></div>
+      <div><div class="meta-k">Scope / Range</div><div class="meta-v">{scope_lbl}</div></div>
+      <div><div class="meta-k">Report Generated</div><div class="meta-v">{gen_lbl}</div></div>
+    </section>
+    <div class="banner {tone}">{takeaway}</div>
+    <section class="kpis" id="kpiRow"></section>
+    <section class="card">
+      <h2>Log Activity vs Normal Range</h2>
+      <div class="sub">Hover over points to compare actual logs against the expected normal range.</div>
+      <div class="legend" id="volLegend">
+        <button type="button" class="leg-btn" data-layer="actual"><span class="sw" style="background:#1f6feb"></span>Actual logs</button>
+        <button type="button" class="leg-btn" data-layer="band"><span class="sw" style="background:#cbd5e1"></span>Normal range</button>
+        <button type="button" class="leg-btn" data-layer="anomaly"><span class="sw" style="background:#c93a3a;border-radius:50%"></span>Unusual drop / spike</button>
+      </div>
+      <div class="chart-box">
+        <svg id="volSvg" class="chart" viewBox="0 0 820 260"></svg>
+        <div id="volTip" class="tip"></div>
+      </div>
+    </section>
+    <section class="two-col">
+      <div class="card"><h2>Data Completeness</h2><div class="sub">Share of valid vs blank/invalid log data</div><div id="donutBox"></div></div>
+      <div class="card"><h2>Open Issues by Type</h2><div class="sub">Grouped by plain-English category</div><div id="barBox"></div></div>
+    </section>
+    <section class="card">
+      <h2>Issues &amp; What to Check</h2>
+      <div class="controls">
+        <input id="searchInput" type="search" class="search" placeholder="Search source, file, or issue..." />
+        <div id="sevChips" style="display:flex;gap:6px;flex-wrap:wrap"></div>
+      </div>
+      <div class="tbl-wrap">
+        <table><thead><tr><th>Severity</th><th>Issue / Source</th><th>What Happened &amp; What to Check</th><th>Status</th><th>Uploaded / Resolved By</th></tr></thead><tbody id="findingsBody"></tbody></table>
+      </div>
+    </section>
+    <section class="card">
+      <h2>Analyzed Files</h2>
+      <div class="tbl-wrap">
+        <table><thead><tr><th>File Name</th><th>Source</th><th>Uploaded By</th><th>Uploaded At</th><th>Rows</th><th>Skipped</th></tr></thead><tbody id="uploadsBody"></tbody></table>
+      </div>
+    </section>
+  </main>
+<script>
+(function () {{
+  var DATA = {safe_json};
+  var state = {{ severity: 'All', search: '', layers: {{ actual: true, band: true, anomaly: true }} }};
+  function esc(v) {{
+    return String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }}
+  function renderKpis() {{
+    var s = DATA.stats || {{}};
+    var score = DATA.health_score != null ? DATA.health_score + '/100' : '—';
+    var items = [
+      ['Health Score', score, false],
+      ['Total Logs', Number(s.total_records || 0).toLocaleString(), false],
+      ['Valid Logs', Number(s.accepted_records || 0).toLocaleString(), false],
+      ['Skipped Rows', Number(s.rejected_records || 0).toLocaleString(), false],
+      ['Open Issues', String(s.open_issues || 0), false],
+      ['Urgent Issues', String(s.critical_issues || 0), Number(s.critical_issues || 0) > 0]
+    ];
+    document.getElementById('kpiRow').innerHTML = items.map(function (it) {{
+      return '<div class="kpi"><div class="kpi-lbl">' + esc(it[0]) + '</div><div class="kpi-val' + (it[2] ? ' danger' : '') + '">' + esc(it[1]) + '</div></div>';
+    }}).join('');
+  }}
+  function renderVolume() {{
+    var svg = document.getElementById('volSvg');
+    var tip = document.getElementById('volTip');
+    var series = DATA.volume_series || [];
+    if (series.length < 2) {{
+      svg.innerHTML = '<text x="410" y="130" text-anchor="middle" fill="#64748b" font-size="14">Not enough time windows to plot activity trend.</text>';
+      return;
+    }}
+    var W = 820, H = 260, pL = 52, pR = 20, pT = 18, pB = 34, pw = W - pL - pR, ph = H - pT - pB;
+    var maxV = 10;
+    series.forEach(function (p) {{ maxV = Math.max(maxV, Number(p.actual || 0), Number(p.expectedMax || 0)); }});
+    maxV = Math.ceil(maxV * 1.15);
+    var out = [];
+    for (var g = 0; g <= 4; g++) {{
+      var f = g / 4, y = pT + ph - f * ph;
+      out.push('<line x1="' + pL + '" y1="' + y.toFixed(1) + '" x2="' + (W - pR) + '" y2="' + y.toFixed(1) + '" stroke="#e2e8f0"/>');
+      out.push('<text x="' + (pL - 8) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" font-size="11" fill="#64748b">' + Math.round(maxV * f).toLocaleString() + '</text>');
+    }}
+    var pts = series.map(function (p, i) {{
+      return {{
+        x: pL + (i / (series.length - 1)) * pw,
+        ya: pT + ph - (Number(p.actual || 0) / maxV) * ph,
+        ymin: pT + ph - (Number(p.expectedMin || 0) / maxV) * ph,
+        ymax: pT + ph - (Number(p.expectedMax || 0) / maxV) * ph,
+        p: p
+      }};
+    }});
+    if (state.layers.band) {{
+      var top = pts.map(function (c) {{ return c.x.toFixed(1) + ',' + c.ymax.toFixed(1); }});
+      var bot = pts.slice().reverse().map(function (c) {{ return c.x.toFixed(1) + ',' + c.ymin.toFixed(1); }});
+      out.push('<polygon points="' + top.concat(bot).join(' ') + '" fill="#cbd5e1" fill-opacity="0.55"/>');
+    }}
+    if (state.layers.actual) {{
+      out.push('<polyline fill="none" stroke="#1f6feb" stroke-width="2.5" points="' + pts.map(function (c) {{ return c.x.toFixed(1) + ',' + c.ya.toFixed(1); }}).join(' ') + '"/>');
+    }}
+    var step = Math.max(1, Math.ceil(pts.length / 8));
+    pts.forEach(function (c, i) {{
+      if (i % step === 0 || i === pts.length - 1) {{
+        out.push('<text x="' + c.x.toFixed(1) + '" y="' + (H - 10) + '" text-anchor="middle" font-size="11" fill="#64748b">' + esc(c.p.label) + '</text>');
+      }}
+      if (state.layers.anomaly && c.p.anomaly) {{
+        out.push('<circle cx="' + c.x.toFixed(1) + '" cy="' + c.ya.toFixed(1) + '" r="5.5" fill="#c93a3a" stroke="#fff" stroke-width="2"/>');
+      }}
+      out.push('<circle class="hit" data-i="' + i + '" cx="' + c.x.toFixed(1) + '" cy="' + c.ya.toFixed(1) + '" r="14" fill="transparent" style="cursor:pointer"/>');
+    }});
+    svg.innerHTML = out.join('');
+    Array.prototype.forEach.call(svg.querySelectorAll('.hit'), function (el) {{
+      el.addEventListener('mouseenter', function () {{
+        var c = pts[Number(el.getAttribute('data-i'))];
+        tip.innerHTML = '<strong>' + esc(c.p.label) + '</strong><div>Actual: ' + Number(c.p.actual || 0).toLocaleString() + ' logs</div><div>Normal: ' + Math.round(Number(c.p.expectedMin || 0)).toLocaleString() + ' – ' + Math.round(Number(c.p.expectedMax || 0)).toLocaleString() + '</div>' + (c.p.anomaly ? '<div style="color:#fca5a5;font-weight:700;margin-top:2px">Unusual activity</div>' : '');
+        tip.style.display = 'block';
+        var px = (c.x / W) * 100;
+        tip.style.left = (px > 70 ? px - 24 : px + 2) + '%';
+        tip.style.top = Math.max(4, (c.ya / H) * 100 - 12) + '%';
+      }});
+      el.addEventListener('mouseleave', function () {{ tip.style.display = 'none'; }});
+    }});
+  }}
+  function renderQuality() {{
+    var b = DATA.quality_breakdown || {{}};
+    var comp = Math.max(0, Number(b.complete_pct || 0)), miss = Math.max(0, Number(b.missing_pct || 0)), inv = Math.max(0, Number(b.invalid_pct || 0));
+    var r = 54, circ = 2 * Math.PI * r, cL = (comp / 100) * circ, mL = (miss / 100) * circ, iL = (inv / 100) * circ;
+    document.getElementById('donutBox').innerHTML =
+      '<div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap">' +
+      '<svg width="144" height="144" viewBox="0 0 144 144"><g transform="rotate(-90 72 72)">' +
+      '<circle cx="72" cy="72" r="' + r + '" fill="none" stroke="#e2e8f0" stroke-width="18"/>' +
+      '<circle cx="72" cy="72" r="' + r + '" fill="none" stroke="#166bf1" stroke-width="18" stroke-dasharray="' + cL + ' ' + circ + '"/>' +
+      '<circle cx="72" cy="72" r="' + r + '" fill="none" stroke="#93c5fd" stroke-width="18" stroke-dasharray="' + mL + ' ' + circ + '" stroke-dashoffset="' + (-cL) + '"/>' +
+      '<circle cx="72" cy="72" r="' + r + '" fill="none" stroke="#c4b5fd" stroke-width="18" stroke-dasharray="' + iL + ' ' + circ + '" stroke-dashoffset="' + (-(cL + mL)) + '"/>' +
+      '</g><text x="72" y="76" text-anchor="middle" font-size="16" font-weight="800" fill="#162a4b">' + comp + '%</text></svg>' +
+      '<div style="font-size:13px;display:flex;flex-direction:column;gap:6px">' +
+      '<div><span class="sw" style="background:#166bf1;margin-right:6px"></span>Complete &amp; valid: <strong>' + comp + '%</strong></div>' +
+      '<div><span class="sw" style="background:#93c5fd;margin-right:6px"></span>Blank fields: <strong>' + miss + '%</strong></div>' +
+      '<div><span class="sw" style="background:#c4b5fd;margin-right:6px"></span>Bad date/time: <strong>' + inv + '%</strong></div>' +
+      '</div></div>';
+    var bars = DATA.issues_by_type || [];
+    if (!bars.length) {{
+      document.getElementById('barBox').innerHTML = '<div style="color:#065f46;font-size:13.5px;padding:24px 0">No open issues found.</div>';
+      return;
+    }}
+    var maxB = Math.max.apply(null, bars.map(function (x) {{ return Number(x.count || 0); }}).concat([1]));
+    document.getElementById('barBox').innerHTML = bars.map(function (x) {{
+      return '<div class="bar-row"><div class="bar-head"><span>' + esc(x.name) + '</span><strong>' + x.count + '</strong></div><div class="bar-track"><div class="bar-fill" style="width:' + Math.round((x.count / maxB) * 100) + '%;background:' + esc(x.color || '#1f6feb') + '"></div></div></div>';
+    }}).join('');
+  }}
+  function renderChips() {{
+    var list = ['All', 'Critical', 'High', 'Medium', 'Low'];
+    var wrap = document.getElementById('sevChips');
+    wrap.innerHTML = list.map(function (s) {{ return '<button type="button" class="chip' + (state.severity === s ? ' active' : '') + '" data-s="' + s + '">' + s + '</button>'; }}).join('');
+    Array.prototype.forEach.call(wrap.querySelectorAll('[data-s]'), function (btn) {{
+      btn.addEventListener('click', function () {{ state.severity = btn.getAttribute('data-s'); renderChips(); renderTables(); }});
+    }});
+  }}
+  function renderTables() {{
+    var q = state.search.toLowerCase();
+    var findings = (DATA.findings || []).filter(function (f) {{
+      if (state.severity !== 'All' && f.severity !== state.severity) return false;
+      if (!q) return true;
+      return [f.title, f.source_name, f.category, f.reason, f.uploaded_by_name].some(function (v) {{ return String(v || '').toLowerCase().indexOf(q) !== -1; }});
+    }});
+    document.getElementById('findingsBody').innerHTML = findings.length ? findings.map(function (f) {{
+      var who = 'By ' + esc(f.uploaded_by_name || 'Team Member') + (f.resolved_by_name ? '<br/><span style="color:#047857">Resolved by ' + esc(f.resolved_by_name) + '</span>' : '');
+      return '<tr><td><span class="pill sev-' + esc(f.severity) + '">' + esc(f.severity) + '</span></td><td><strong>' + esc(f.title) + '</strong><br/><span style="font-size:12px;color:#64748b">' + esc(f.category) + ' · ' + esc(f.source_name) + '</span></td><td>' + esc(f.reason) + '<br/><strong>Check:</strong> ' + esc(f.recommendation) + '</td><td><span class="pill st-' + esc(f.status) + '">' + esc(f.status) + '</span></td><td style="font-size:12px">' + who + '</td></tr>';
+    }}).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;padding:18px">No matching issues found.</td></tr>';
+    document.getElementById('uploadsBody').innerHTML = (DATA.uploads || []).map(function (u) {{
+      return '<tr><td><strong>' + esc(u.file_name) + '</strong></td><td>' + esc(u.source_type) + '</td><td>' + esc(u.uploaded_by_name) + '</td><td>' + esc(u.uploaded_at_label) + '</td><td>' + Number(u.total_records || 0).toLocaleString() + '</td><td>' + Number(u.records_rejected || 0).toLocaleString() + '</td></tr>';
+    }}).join('');
+  }}
+  Array.prototype.forEach.call(document.querySelectorAll('#volLegend [data-layer]'), function (btn) {{
+    btn.addEventListener('click', function () {{
+      var k = btn.getAttribute('data-layer');
+      state.layers[k] = !state.layers[k];
+      btn.classList.toggle('off', !state.layers[k]);
+      renderVolume();
+    }});
+  }});
+  document.getElementById('searchInput').addEventListener('input', function (e) {{ state.search = e.target.value.trim(); renderTables(); }});
+  renderKpis(); renderVolume(); renderQuality(); renderChips(); renderTables();
+}})();
+</script>
+</body>
+</html>"""
+    return html_doc.encode("utf-8")

@@ -24,7 +24,7 @@ from app.rbac import (
     require_permission,
     resolve_company_name,
 )
-from app.report_builders import build_excel_report, build_pdf_report
+from app.report_builders import build_excel_report, build_html_report, build_pdf_report
 
 MAX_REPORT_BYTES = 10 * 1024 * 1024  # 10 MB safety limit
 ALLOWED_FORMATS = {
@@ -194,8 +194,8 @@ def generate_report_file(
     fmt = (payload.report_format or "PDF").strip().upper()
     if fmt == "EXCEL":
         fmt = "XLSX"
-    if fmt not in ("PDF", "XLSX"):
-        raise HTTPException(status_code=400, detail="Choose 'PDF' or 'XLSX' (Excel) format.")
+    if fmt not in ("PDF", "XLSX", "HTML"):
+        raise HTTPException(status_code=400, detail="Choose 'PDF', 'XLSX' (Excel), or 'HTML' format.")
 
     overview = get_analysis_overview(
         request=request,
@@ -277,6 +277,9 @@ def generate_report_file(
     if fmt == "XLSX":
         file_bytes = build_excel_report(report_data)
         ext = "xlsx"
+    elif fmt == "HTML":
+        file_bytes = build_html_report(report_data)
+        ext = "html"
     else:
         file_bytes = build_pdf_report(report_data)
         ext = "pdf"
