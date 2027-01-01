@@ -1,12 +1,14 @@
-"""Server-side Excel (.xlsx) and Visual Diagrammatic PDF (.pdf) report builders for CyberScope."""
+"""Server-side Excel (.xlsx), Interactive HTML (.html), and Visual PDF (.pdf) report builders."""
 
 from io import BytesIO
 from xml.sax.saxutils import escape as xml_escape
 
 from openpyxl import Workbook
-from openpyxl.chart import LineChart, Reference
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+
+from app.excel_dashboard import add_dashboard
+from app.html_report_builder import build_html_report  # noqa: F401
 from reportlab.graphics.charts.barcharts import VerticalBarChart
 from reportlab.graphics.charts.piecharts import Pie
 from reportlab.graphics.shapes import Circle, Drawing, Line, Polygon, PolyLine, Rect, String
@@ -120,9 +122,9 @@ def build_excel_report(data: dict) -> bytes:
     stats = data["stats"]
     breakdown = data["quality_breakdown"]
     kpi_pairs = [
-        ("Total Logs Checked", stats["total_records"], "Complete & Valid Data", f"{breakdown['complete_pct']}%"),
-        ("Valid Logs Accepted", stats["accepted_records"], "Blank Fields", f"{breakdown['missing_pct']}%"),
-        ("Skipped / Rejected Rows", stats["rejected_records"], "Bad Date/Time", f"{breakdown['invalid_pct']}%"),
+        ("Total Logs Checked", stats["total_records"], "Complete & Valid Data", round(float(breakdown["complete_pct"]) / 100.0, 4)),
+        ("Valid Logs Accepted", stats["accepted_records"], "Blank Fields", round(float(breakdown["missing_pct"]) / 100.0, 4)),
+        ("Skipped / Rejected Rows", stats["rejected_records"], "Bad Date/Time", round(float(breakdown["invalid_pct"]) / 100.0, 4)),
         ("Open Issues", stats["open_issues"], "Urgent (Critical)", stats["critical_issues"]),
         ("Sudden Log Drops", stats["drop_count"], "Sources Stopped Reporting", stats["silent_sources"]),
         ("Files Analyzed", stats["total_uploads"], "Unusual Spikes", stats["spike_count"]),
@@ -138,12 +140,88 @@ def build_excel_report(data: dict) -> bytes:
             else:
                 cell.font = Font(color="0F172A", bold=True, size=11)
                 cell.alignment = Alignment(horizontal="right", vertical="center")
-                if isinstance(val, int):
+                if isinstance(val, float):
+                    cell.number_format = "0.0%"
+                elif isinstance(val, int):
                     cell.number_format = "#,##0"
         ws.row_dimensions[r].height = 20
         r += 1
 
-    _auto_fit_columns(ws, min_width=18, max_width=52)
+    # Restored Summary tables: Data Completeness, Severity Level & Open Issue Type
+    r += 1  # Row 21
+    tbl_start = r
+    for col_i, title in (
+        (1, "Data Completeness"),
+        (2, "Share (%)"),
+        (3, "Severity Level"),
+        (4, "Issues"),
+    ):
+        cell = ws.cell(row=r, column=col_i, value=title)
+        cell.font = white_bold
+        cell.fill = header_fill
+        cell.border = border
+        cell.alignment = Alignment(horizontal="left" if col_i in (1, 3) else "right", vertical="center")
+    ws.row_dimensions[r].height = 21
+
+    comp_rows = [
+        ("Complete & Valid", round(float(breakdown.get("complete_pct", 0)), 1)),
+        ("Blank Fields", round(float(breakdown.get("missing_pct", 0)), 1)),
+        ("Bad Date/Time", round(float(breakdown.get("invalid_pct", 0)), 1)),
+    ]
+    sev_counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0}
+    for f in data.get("findings") or []:
+        s_lbl = str(f.get("severity") or "Low").strip()
+        sev_counts[s_lbl if s_lbl in sev_counts else "Low"] += 1
+    sev_rows = [(s_lbl, sev_counts[s_lbl]) for s_lbl in ("Critical", "High", "Medium", "Low")]
+
+    for offset in range(max(len(comp_rows), len(sev_rows))):
+        rr = tbl_start + 1 + offset
+        if offset < len(comp_rows):
+            c1 = ws.cell(row=rr, column=1, value=comp_rows[offset][0])
+            c2 = ws.cell(row=rr, column=2, value=comp_rows[offset][1])
+            c1.font, c2.font = body_font, body_font
+            c1.border, c2.border = border, border
+            c2.number_format = "0.0"
+            c2.alignment = Alignment(horizontal="right", vertical="center")
+        if offset < len(sev_rows):
+            c3 = ws.cell(row=rr, column=3, value=sev_rows[offset][0])
+            c4 = ws.cell(row=rr, column=4, value=sev_rows[offset][1])
+            c3.font, c4.font = body_font, body_font
+            c3.border, c4.border = border, border
+            c4.number_format = "#,##0"
+            c4.alignment = Alignment(horizontal="right", vertical="center")
+        ws.row_dimensions[rr].height = 19
+
+    type_hdr_row = tbl_start + 6
+    for col_i, title in ((1, "Open Issue Type"), (2, "Count")):
+        cell = ws.cell(row=type_hdr_row, column=col_i, value=title)
+        cell.font = white_bold
+        cell.fill = header_fill
+        cell.border = border
+        cell.alignment = Alignment(horizontal="left" if col_i == 1 else "right", vertical="center")
+    ws.row_dimensions[type_hdr_row].height = 21
+
+    issue_type_items = data.get("issues_by_type") or [{"name": "No Open Issues", "count": 0}]
+    for idx_t, itm in enumerate(issue_type_items, 1):
+        rr = type_hdr_row + idx_t
+        c1 = ws.cell(row=rr, column=1, value=str(itm.get("name", "")))
+        c2 = ws.cell(row=rr, column=2, value=int(itm.get("count", 0)))
+        c1.font, c2.font = body_font, body_font
+        c1.border, c2.border = border, border
+        c2.number_format = "#,##0"
+        c2.alignment = Alignment(horizontal="right", vertical="center")
+        ws.row_dimensions[rr].height = 19
+
+    # Explicit dashboard canvas column widths & hide gridlines on Summary so charts never overlap
+    ws.views.sheetView[0].showGridLines = False
+    ws.column_dimensions["A"].width = 27
+    ws.column_dimensions["B"].width = 17
+    ws.column_dimensions["C"].width = 29
+    ws.column_dimensions["D"].width = 17
+    ws.column_dimensions["E"].width = 3
+    for col_idx in range(6, 24):
+        ws.column_dimensions[get_column_letter(col_idx)].width = 11.4
+    ws.column_dimensions["N"].width = 3
 
     # ---------- SHEET 2: VOLUME TREND ----------
     ws_vol = wb.create_sheet("Volume Trend")
@@ -176,24 +254,7 @@ def build_excel_report(data: dict) -> bytes:
                 c.fill = PatternFill("solid", fgColor="FEE2E2")
                 c.font = Font(color="991B1B", bold=True, size=10)
             elif col_i in (2, 3, 4):
-                c.number_format = "#,##0"
-
-    if len(series) >= 2:
-        chart = LineChart()
-        chart.title = "Log Activity vs Normal Range"
-        chart.style = 2
-        chart.y_axis.title = "Log Events"
-        chart.x_axis.title = "Time Window"
-        chart.height = 11
-        chart.width = 22
-        data_ref = Reference(ws_vol, min_col=2, max_col=4, min_row=1, max_row=len(series) + 1)
-        cats_ref = Reference(ws_vol, min_col=1, min_row=2, max_row=len(series) + 1)
-        chart.add_data(data_ref, titles_from_data=True)
-        chart.set_categories(cats_ref)
-        chart.series[0].graphicalProperties.line.solidFill = "1F6FEB"
-        chart.series[1].graphicalProperties.line.solidFill = "94A3B8"
-        chart.series[2].graphicalProperties.line.solidFill = "64748B"
-        ws_vol.add_chart(chart, "H2")
+                c.number_format = "#,##0" if isinstance(v, int) else "#,##0.#"
 
     ws_vol.freeze_panes = "A2"
     _auto_fit_columns(ws_vol)
@@ -284,8 +345,11 @@ def build_excel_report(data: dict) -> bytes:
             c.font = body_font
             if col_i in (5, 6, 7):
                 c.number_format = "#,##0"
+
     ws_u.freeze_panes = "A2"
     _auto_fit_columns(ws_u)
+
+    add_dashboard(wb, data)
 
     buf = BytesIO()
     wb.save(buf)
