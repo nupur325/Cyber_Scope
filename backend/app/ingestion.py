@@ -11,7 +11,7 @@ import urllib.error
 from urllib.parse import parse_qs, urlparse
 import urllib.request
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 import pandas as pd
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -31,6 +31,7 @@ from app.google_drive import (
 from app.models.analysis import TelemetryBucket, TelemetryFinding
 from app.models.external_source import DriveSyncedFile, ExternalDriveSource, GoogleOAuthToken
 from app.models.ingestion import IngestionUpload
+from app.models.telemetry_source import TelemetrySource
 from app.models.user import User
 from app.rbac import (
     can_modify_user_record,
@@ -153,6 +154,7 @@ def serialize_upload(item: IngestionUpload, user_map: Optional[dict[int, User]] 
         "records_accepted": item.records_accepted,
         "records_rejected": item.records_rejected,
         "status": item.status,
+        "telemetry_source_id": item.telemetry_source_id,
         "validation_summary": summary,
         "created_at": item.created_at.isoformat() if item.created_at else None,
     }
@@ -766,10 +768,26 @@ def run_due_automated_syncs(db: Session) -> int:
 async def upload_telemetry_file(
     request: Request,
     file: UploadFile = File(...),
+    telemetry_source_id: Optional[int] = Form(default=None),
     db: Session = Depends(get_db),
 ):
     user_id = get_authenticated_user_id(request)
     require_permission(user_id, "edit_logs", db)
+    owner_id = get_workspace_owner_id(user_id, db)
+
+    linked_source_id: Optional[int] = None
+    if telemetry_source_id is not None:
+        src = (
+            db.query(TelemetrySource)
+            .filter(
+                TelemetrySource.id == telemetry_source_id,
+                TelemetrySource.owner_id == owner_id,
+            )
+            .first()
+        )
+        if not src:
+            raise HTTPException(status_code=404, detail="Selected telemetry source not found.")
+        linked_source_id = src.id
 
     safe_name = os.path.basename(file.filename or "").strip()
     if not safe_name:
@@ -784,6 +802,7 @@ async def upload_telemetry_file(
         file_format=result["file_format"],
         file_size_bytes=result["file_size_bytes"],
         source_type="Manual Upload",
+        telemetry_source_id=linked_source_id,
         total_records=result["total_records"],
         records_accepted=result["records_accepted"],
         records_rejected=result["records_rejected"],
@@ -794,7 +813,7 @@ async def upload_telemetry_file(
     db.flush()
     persist_analysis_for_upload(
         db,
-        owner_id=get_workspace_owner_id(user_id, db),
+        owner_id=owner_id,
         upload_id=record.id,
         analysis=result.get("analysis") or {},
     )

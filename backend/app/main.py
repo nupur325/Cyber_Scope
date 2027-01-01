@@ -23,12 +23,14 @@ from app.models import (  # noqa: F401 - ensures all tables are registered
     SystemSetting,
     TelemetryBucket,
     TelemetryFinding,
+    TelemetrySource,
     User,
     UserAccess,
     WorkspaceShare,
 )
 from app.rbac import ensure_primary_super_admin
 from app.reports import router as reports_router
+from app.sources import router as sources_router
 
 # Load environment variables from backend/.env regardless of working directory
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -170,6 +172,7 @@ app.include_router(access_router)
 app.include_router(ingestion_router)
 app.include_router(analysis_router)
 app.include_router(reports_router)
+app.include_router(sources_router)
 
 
 @app.get("/")

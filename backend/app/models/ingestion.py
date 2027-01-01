@@ -18,6 +18,12 @@ class IngestionUpload(Base):
     records_rejected = Column(Integer, nullable=False, default=0)
     status = Column(String(30), nullable=False, default="Processed")
     validation_summary = Column(Text, nullable=True)
+    telemetry_source_id = Column(
+        Integer,
+        ForeignKey("cs_telemetry_sources.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     created_at = Column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),

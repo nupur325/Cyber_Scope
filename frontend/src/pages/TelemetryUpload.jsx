@@ -170,6 +170,8 @@ function TelemetryUpload() {
 
   const [uploads, setUploads] = useState([]);
   const [externalSources, setExternalSources] = useState([]);
+  const [telemetrySources, setTelemetrySources] = useState([]);
+  const [selectedTelemetrySourceId, setSelectedTelemetrySourceId] = useState('');
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -230,14 +232,18 @@ function TelemetryUpload() {
   const fetchIngestionState = useCallback(async () => {
     setLoadingHistory(true);
     try {
-      const [historyData, sourcesData, oauthData] = await Promise.all([
+      const [historyData, sourcesData, oauthData, regSourcesData] = await Promise.all([
         apiRequest('/api/ingestion/history', { auth: true }),
         apiRequest('/api/ingestion/external-sources', { auth: true }),
         apiRequest('/api/ingestion/google/status', { auth: true }).catch(() => null),
+        apiRequest('/api/sources', { auth: true }).catch(() => null),
       ]);
       setUploads(Array.isArray(historyData?.uploads) ? historyData.uploads : []);
       const sourcesList = Array.isArray(sourcesData?.sources) ? sourcesData.sources : [];
       setExternalSources(sourcesList);
+      if (Array.isArray(regSourcesData?.sources)) {
+        setTelemetrySources(regSourcesData.sources);
+      }
       if (oauthData) {
         setGoogleStatus(oauthData);
       }
@@ -256,15 +262,19 @@ function TelemetryUpload() {
 
     async function loadInitialState() {
       try {
-        const [historyData, sourcesData, oauthData] = await Promise.all([
+        const [historyData, sourcesData, oauthData, regSourcesData] = await Promise.all([
           apiRequest('/api/ingestion/history', { auth: true }),
           apiRequest('/api/ingestion/external-sources', { auth: true }),
           apiRequest('/api/ingestion/google/status', { auth: true }).catch(() => null),
+          apiRequest('/api/sources', { auth: true }).catch(() => null),
         ]);
         if (!ignore) {
           setUploads(Array.isArray(historyData?.uploads) ? historyData.uploads : []);
           const sourcesList = Array.isArray(sourcesData?.sources) ? sourcesData.sources : [];
           setExternalSources(sourcesList);
+          if (Array.isArray(regSourcesData?.sources)) {
+            setTelemetrySources(regSourcesData.sources);
+          }
           if (oauthData) {
             setGoogleStatus(oauthData);
             if (oauthData.connected) {
@@ -340,6 +350,9 @@ function TelemetryUpload() {
       for (const file of files) {
         const formData = new FormData();
         formData.append('file', file);
+        if (selectedTelemetrySourceId) {
+          formData.append('telemetry_source_id', selectedTelemetrySourceId);
+        }
         const res = await apiRequest('/api/ingestion/upload', {
           method: 'POST',
           auth: true,
@@ -857,8 +870,16 @@ function TelemetryUpload() {
           className={`ingestion-tab ${activeTab === 'drive' ? 'active' : ''}`}
           onClick={() => setActiveTab('drive')}
         >
-          <GoogleDriveTriangleIcon size={18} />
+          <span className="drive-icon-status-wrap">
+            <GoogleDriveTriangleIcon size={18} />
+            {(googleStatus?.connected || externalSources.length > 0) && (
+              <span className="drive-icon-live-dot" aria-hidden="true" />
+            )}
+          </span>
           <span>Connect Drives &amp; Sheets</span>
+          {(googleStatus?.connected || externalSources.length > 0) && (
+            <span className="drive-tab-active-pill">Active</span>
+          )}
         </button>
 
         <button
@@ -904,6 +925,44 @@ function TelemetryUpload() {
       {/* TAB 1: Upload Files */}
       {activeTab === 'upload' && (
         <>
+          {telemetrySources.length > 0 && canEditLogs && (
+            <div
+              style={{
+                background: '#ffffff',
+                border: '1px solid #d7e0ef',
+                borderRadius: '10px',
+                padding: '12px 16px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 600, fontSize: '13.5px', color: '#0f172a' }}>
+                  Assign upload to a Telemetry Source (optional)
+                </div>
+                <div style={{ fontSize: '12px', color: '#64748b' }}>
+                  Links uploaded CSV/JSON files to track live source status &amp; silent gaps on Telemetry Sources.
+                </div>
+              </div>
+              <select
+                className="figma-form-input"
+                style={{ width: '260px', height: '38px' }}
+                aria-label="Assign to telemetry source"
+                value={selectedTelemetrySourceId}
+                onChange={(e) => setSelectedTelemetrySourceId(e.target.value)}
+              >
+                <option value="">— Do not assign —</option>
+                {telemetrySources.map((src) => (
+                  <option key={src.id} value={src.id}>
+                    {src.name} ({src.category})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="ingestion-workspace-grid">
             <div
               className={`drop-zone ${dragActive ? 'drop-zone-active' : ''}`}
@@ -951,40 +1010,113 @@ function TelemetryUpload() {
               </button>
             </div>
 
-            <aside className="drive-card" aria-label="Google Drive quick connect">
-              <div className="drive-card-top">
-                <GoogleDriveTriangleIcon size={38} />
-                <h2 className="drive-card-title">Google Drive</h2>
-              </div>
+            {(() => {
+              const isDriveActive = Boolean(
+                googleStatus?.connected || externalSources.length > 0 || driveConnected,
+              );
+              const activeCount = externalSources.length;
+              return (
+                <aside
+                  className={isDriveActive ? 'drive-card drive-card-connected' : 'drive-card'}
+                  aria-label={isDriveActive ? 'Google Drive connected' : 'Google Drive quick connect'}
+                >
+                  <div className="drive-card-top drive-card-top-spread">
+                    <div className="drive-card-brand-row">
+                      <span
+                        className={
+                          isDriveActive ? 'drive-logo-badge drive-logo-badge-active' : 'drive-logo-badge'
+                        }
+                      >
+                        <GoogleDriveTriangleIcon size={30} />
+                        {isDriveActive && (
+                          <span className="drive-logo-live-dot" title="Connected & active" aria-hidden="true" />
+                        )}
+                      </span>
+                      <div>
+                        <h2 className="drive-card-title">Google Drive</h2>
+                        {isDriveActive && (
+                          <div className="drive-connected-sub">
+                            {googleStatus?.connected && googleStatus?.google_email
+                              ? googleStatus.google_email
+                              : `${activeCount} active connection${activeCount === 1 ? '' : 's'}`}
+                          </div>
+                        )}
+                      </div>
+                    </div>
 
-              <p className="drive-card-desc">
-                Import telemetry data directly from multiple Google Drives or Google Sheets.
-              </p>
+                    {isDriveActive && (
+                      <span className="drive-connected-pill" role="status">
+                        <span className="drive-connected-pill-dot" aria-hidden="true" />
+                        <span>Active</span>
+                      </span>
+                    )}
+                  </div>
 
-              <ul className="drive-features-list">
-                <li className="drive-feature-item">
-                  <CheckCircle2 size={16} className="drive-feature-check" aria-hidden="true" />
-                  <span>Connect multiple Drives &amp; Sheets</span>
-                </li>
-                <li className="drive-feature-item">
-                  <CheckCircle2 size={16} className="drive-feature-check" aria-hidden="true" />
-                  <span>Schedule automated CSV fetching</span>
-                </li>
-                <li className="drive-feature-item">
-                  <CheckCircle2 size={16} className="drive-feature-check" aria-hidden="true" />
-                  <span>Validate &amp; store telemetry securely</span>
-                </li>
-              </ul>
+                  {isDriveActive ? (
+                    <div className="drive-active-summary">
+                      <div className="drive-active-stat-row">
+                        <CheckCircle2 size={16} className="drive-feature-check-green" aria-hidden="true" />
+                        <span>
+                          {googleStatus?.connected
+                            ? 'OAuth 2.0 account signed in & ready'
+                            : 'External Drive/Sheet linked'}
+                        </span>
+                      </div>
+                      <div className="drive-active-stat-row">
+                        <CheckCircle2 size={16} className="drive-feature-check-green" aria-hidden="true" />
+                        <span>
+                          <strong>{activeCount}</strong> automated sync source{activeCount === 1 ? '' : 's'} configured
+                        </span>
+                      </div>
+                      <div className="drive-active-stat-row">
+                        <CheckCircle2 size={16} className="drive-feature-check-green" aria-hidden="true" />
+                        <span>Real-time CSV/JSON validation enabled</span>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <p className="drive-card-desc">
+                        Import telemetry data directly from multiple Google Drives or Google Sheets.
+                      </p>
 
-              <button
-                type="button"
-                className="drive-connect-btn"
-                onClick={() => setActiveTab('drive')}
-              >
-                <GoogleGIcon />
-                <span>Connect Google Drive ({externalSources.length})</span>
-              </button>
-            </aside>
+                      <ul className="drive-features-list">
+                        <li className="drive-feature-item">
+                          <CheckCircle2 size={16} className="drive-feature-check" aria-hidden="true" />
+                          <span>Connect multiple Drives &amp; Sheets</span>
+                        </li>
+                        <li className="drive-feature-item">
+                          <CheckCircle2 size={16} className="drive-feature-check" aria-hidden="true" />
+                          <span>Schedule automated CSV fetching</span>
+                        </li>
+                        <li className="drive-feature-item">
+                          <CheckCircle2 size={16} className="drive-feature-check" aria-hidden="true" />
+                          <span>Validate &amp; store telemetry securely</span>
+                        </li>
+                      </ul>
+                    </>
+                  )}
+
+                  <button
+                    type="button"
+                    className={isDriveActive ? 'drive-connect-btn drive-manage-btn' : 'drive-connect-btn'}
+                    onClick={() => setActiveTab('drive')}
+                  >
+                    {isDriveActive ? (
+                      <>
+                        <CheckCircle2 size={17} aria-hidden="true" />
+                        <span>Manage Connected Drive ({activeCount})</span>
+                        <ArrowRight size={15} aria-hidden="true" />
+                      </>
+                    ) : (
+                      <>
+                        <GoogleGIcon />
+                        <span>Connect Google Drive</span>
+                      </>
+                    )}
+                  </button>
+                </aside>
+              );
+            })()}
           </div>
 
           <section className="uploads-card" aria-label="Recent Uploads">
