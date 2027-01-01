@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Users } from 'lucide-react';
-import { apiRequest } from '../utils/api';
+import { Building2, ChevronDown, User } from 'lucide-react';
+import { apiRequest, getUserRole } from '../utils/api';
 
 function ScopeSwitcher({ value, onChange, onScopesLoaded }) {
   const [scopes, setScopes] = useState([]);
+  const isAdmin = getUserRole() === 'admin';
 
   useEffect(() => {
     let ignore = false;
@@ -23,23 +24,29 @@ function ScopeSwitcher({ value, onChange, onScopesLoaded }) {
   }, [onScopesLoaded]);
 
   if (scopes.length <= 1) {
-    return null;
+    return (
+      <div className="dash-pill-static" aria-label="Active workspace scope">
+        {isAdmin ? <Building2 size={15} aria-hidden="true" /> : <User size={15} aria-hidden="true" />}
+        <span>{isAdmin ? 'Whole company' : 'My workspace'}</span>
+      </div>
+    );
   }
 
   return (
-    <label className="date-select-wrap" aria-label="Filter workspace scope">
-      <Users size={16} aria-hidden="true" />
+    <label className="dash-pill-select" aria-label="Filter workspace scope">
+      <Building2 size={15} className="dash-pill-icon" aria-hidden="true" />
       <select
-        className="date-select-control"
+        className="dash-pill-select-control"
         value={value}
         onChange={(e) => onChange(e.target.value)}
       >
         {scopes.map((sc) => (
           <option key={sc.key} value={sc.key}>
-            {sc.label}
+            {sc.key === 'all' && isAdmin ? 'Whole company' : sc.label}
           </option>
         ))}
       </select>
+      <ChevronDown size={14} className="dash-pill-chevron" aria-hidden="true" />
     </label>
   );
 }

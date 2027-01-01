@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { Bell, ChevronDown, Menu, ShieldCheck, UserCog } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import {
+  Bell,
+  ChevronDown,
+  ChevronRight,
+  Menu,
+  PanelLeft,
+  Search,
+  ShieldCheck,
+  UserCog,
+} from 'lucide-react';
 import { formatRoleLabel, getStoredUser, getUserRole } from '../utils/api';
 
 const INITIAL_NOTIFICATIONS = [
@@ -18,15 +27,27 @@ const INITIAL_NOTIFICATIONS = [
   },
 ];
 
-function Header({ section = 'Monitor', title = 'Home', isMenuOpen = false, onMenuClick }) {
+function Header({
+  section = 'Monitor',
+  title = 'Home',
+  isMenuOpen = false,
+  onMenuClick,
+  onToggleCollapse,
+  globalSearch = '',
+  onGlobalSearchChange,
+}) {
+  const navigate = useNavigate();
+  const location = useLocation();
   const [user, setUser] = useState(() => getStoredUser());
   const [profileOpen, setProfileOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [unreadCount, setUnreadCount] = useState(INITIAL_NOTIFICATIONS.length);
   const actionsRef = useRef(null);
+  const searchInputRef = useRef(null);
 
   const isSuperAdmin = getUserRole(user) === 'super_admin';
   const displayName = user?.full_name || 'SOC Analyst';
+  const shortName = displayName.trim().split(/\s+/)[0] || displayName;
   const displayEmail = user?.email || 'No active email';
   const roleLabel = formatRoleLabel(getUserRole(user));
   const initial = displayName.trim().charAt(0).toUpperCase() || 'U';
@@ -38,6 +59,17 @@ function Header({ section = 'Monitor', title = 'Home', isMenuOpen = false, onMen
 
     window.addEventListener('cyberscope-user-updated', syncUser);
     return () => window.removeEventListener('cyberscope-user-updated', syncUser);
+  }, []);
+
+  useEffect(() => {
+    const onShortcut = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
   }, []);
 
   useEffect(() => {
@@ -80,13 +112,50 @@ function Header({ section = 'Monitor', title = 'Home', isMenuOpen = false, onMen
           <Menu size={20} />
         </button>
 
+        <button
+          type="button"
+          className="header-collapse-btn"
+          onClick={onToggleCollapse}
+          aria-label="Toggle sidebar width"
+          title="Toggle sidebar"
+        >
+          <PanelLeft size={17} />
+        </button>
+
         <div className="header-breadcrumb">
-          <span className="header-breadcrumb-section">{section} /</span>
+          <span className="header-breadcrumb-section">{section}</span>
+          <ChevronRight size={14} className="header-breadcrumb-sep" aria-hidden="true" />
           <span className="header-breadcrumb-page">{title}</span>
         </div>
       </div>
 
       <div className="header-actions" ref={actionsRef}>
+        {!isSuperAdmin && (
+          <div className="header-search-wrap">
+            <Search size={15} className="header-search-icon" aria-hidden="true" />
+            <input
+              ref={searchInputRef}
+              type="search"
+              className="header-search-input"
+              placeholder="Search issues or files..."
+              aria-label="Search issues or files"
+              value={globalSearch}
+              onChange={(e) => {
+                const next = e.target.value;
+                onGlobalSearchChange?.(next);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && location.pathname !== '/dashboard') {
+                  navigate('/anomalies');
+                }
+              }}
+            />
+            <span className="header-search-kbd" aria-hidden="true">
+              ⌘K
+            </span>
+          </div>
+        )}
+
         {!isSuperAdmin && (
           <div className="header-notif-wrap">
             <button
@@ -122,8 +191,6 @@ function Header({ section = 'Monitor', title = 'Home', isMenuOpen = false, onMen
           </div>
         )}
 
-        {!isSuperAdmin && <span className="header-divider" aria-hidden="true" />}
-
         <button
           type="button"
           className="header-profile-trigger"
@@ -138,7 +205,10 @@ function Header({ section = 'Monitor', title = 'Home', isMenuOpen = false, onMen
           <span className="header-avatar-sm" aria-hidden="true">
             {initial}
           </span>
-          <span className="header-user">{displayName}</span>
+          <span className="header-user-meta">
+            <span className="header-user">{shortName}</span>
+            <span className="header-user-role">{roleLabel}</span>
+          </span>
           <ChevronDown size={14} className="header-profile-chevron" aria-hidden="true" />
         </button>
 
