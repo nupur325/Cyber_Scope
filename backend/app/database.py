@@ -121,6 +121,7 @@ def ensure_schema_migrations() -> None:
         ("cs_external_sources", "drive_item_kind", "VARCHAR(30)"),
         ("cs_findings", "resolved_by_user_id", "INTEGER"),
         ("cs_findings", "resolved_at", "TIMESTAMP WITH TIME ZONE"),
+        ("cs_ingestion_uploads", "telemetry_source_id", "INTEGER"),
     ]
     with engine.begin() as conn:
         if engine.dialect.name == "sqlite":
