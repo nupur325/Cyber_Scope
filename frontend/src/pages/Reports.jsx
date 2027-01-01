@@ -371,9 +371,9 @@ function Reports() {
           uploads={uploads}
           onExportComplete={async (res) => {
             setStatusMsg(
-              `Generated ${res.format === 'XLSX' ? 'Excel' : 'PDF'} report '${res.savedName}'${
-                res.archivedInDb ? ' and saved in Reports History.' : '.'
-              }`,
+              `Generated ${
+                res.format === 'XLSX' ? 'Excel' : res.format === 'HTML' ? 'Interactive HTML' : 'PDF'
+              } report '${res.savedName}'${res.archivedInDb ? ' and saved in Reports History.' : '.'}`,
             );
             await loadData();
           }}

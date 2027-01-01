@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useOutletContext } from 'react-router-dom';
+import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
@@ -26,6 +26,7 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
+import DatasetSwitcher from '../components/DatasetSwitcher';
 import ExportReportModal from '../components/ExportReportModal';
 import ScopeSwitcher from '../components/ScopeSwitcher';
 import SeverityIndicator from '../components/SeverityIndicator';
@@ -178,9 +179,11 @@ function Dashboard() {
   const navigate = useNavigate();
   const outletCtx = useOutletContext() || {};
   const globalSearch = outletCtx.globalSearch || '';
+  const [searchParams] = useSearchParams();
   const isCompanyAdmin = getUserRole() === 'admin';
 
   const [scopeKey, setScopeKey] = useState('all');
+  const [uploadId, setUploadId] = useState(() => searchParams.get('upload_id') || '');
   const [timeRange, setTimeRange] = useState('7d');
   const [rangeMenuOpen, setRangeMenuOpen] = useState(false);
   const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
@@ -199,6 +202,7 @@ function Dashboard() {
 
   const targetUserId = scopeKey && scopeKey !== 'all' ? Number(scopeKey) : null;
   const userQueryParam = targetUserId ? `&target_user_id=${targetUserId}` : '';
+  const uploadQueryParam = uploadId ? `&upload_id=${encodeURIComponent(uploadId)}` : '';
   const historyQuery = targetUserId ? `?target_user_id=${targetUserId}` : '';
 
   const handleManualRefresh = useCallback(() => {
@@ -210,9 +214,10 @@ function Dashboard() {
   useEffect(() => {
     let ignore = false;
     Promise.allSettled([
-      apiRequest(`/api/analysis/overview?range=${encodeURIComponent(timeRange)}${userQueryParam}`, {
-        auth: true,
-      }),
+      apiRequest(
+        `/api/analysis/overview?range=${encodeURIComponent(timeRange)}${userQueryParam}${uploadQueryParam}`,
+        { auth: true },
+      ),
       apiRequest(`/api/ingestion/history${historyQuery}`, { auth: true }),
       isCompanyAdmin ? apiRequest('/api/access/team-summary', { auth: true }) : Promise.resolve(null),
     ])
@@ -238,7 +243,7 @@ function Dashboard() {
     return () => {
       ignore = true;
     };
-  }, [timeRange, userQueryParam, historyQuery, isCompanyAdmin, refreshTick]);
+  }, [timeRange, userQueryParam, uploadQueryParam, historyQuery, isCompanyAdmin, refreshTick]);
 
   useEffect(() => {
     if (!rangeMenuOpen && !reviewMenuOpen) return undefined;
@@ -386,7 +391,19 @@ function Dashboard() {
         </div>
 
         <div className="dashboard-controls">
-          <ScopeSwitcher value={scopeKey} onChange={setScopeKey} />
+          <ScopeSwitcher
+            value={scopeKey}
+            onChange={(nextScope) => {
+              setScopeKey(nextScope);
+              setUploadId('');
+            }}
+          />
+
+          <DatasetSwitcher
+            value={uploadId}
+            onChange={setUploadId}
+            targetUserId={targetUserId}
+          />
 
           <div className="time-range-wrapper" ref={rangeMenuRef}>
             <button
@@ -924,7 +941,8 @@ function Dashboard() {
           onClose={() => setExportModalOpen(false)}
           timeRange={timeRange}
           targetUserId={targetUserId}
-          uploads={overview?.recent_uploads || dbUploads}
+          initialUploadId={uploadId}
+          uploads={dbUploads.length > 0 ? dbUploads : overview?.recent_uploads || []}
           onExportComplete={(info) => setExportBanner(info)}
         />
       )}

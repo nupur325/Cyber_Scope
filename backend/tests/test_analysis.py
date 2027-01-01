@@ -32,9 +32,10 @@ class TestTelemetryAnalysis(unittest.TestCase):
                 src = "fw-silent" if (hr <= 1 and i == 0) else "fw-main"
                 usr = "" if (hr == 3 and i < 3) else f"user_{i}"
                 rows.append(f"{ts},{src},{usr},allow")
-        # Duplicate row + bad timestamp
+        # Duplicate row + bad timestamp + future timestamp (must NOT stretch chart to 2030!)
         rows.append("2026-12-20T00:00:00Z,fw-main,user_1,allow")
         rows.append("not-a-date,fw-main,alice,deny")
+        rows.append("2030-01-01T00:00:00Z,fw-main,alice,allow")
 
         csv_bytes = ("\n".join(rows) + "\n").encode("utf-8")
         ctype, body = build_multipart({}, [("file", "telemetry_sample.csv", "text/csv", csv_bytes)])
@@ -61,6 +62,16 @@ class TestTelemetryAnalysis(unittest.TestCase):
         self.assertIn("Bad date/time", categories)
         self.assertIn("Missing info", categories)
         self.assertIn("Duplicate logs", categories)
+
+        # Ensure future 2030 row did NOT distort chart buckets or create bogus multi-year silence alerts
+        self.assertTrue(all("2030" not in p["label"] for p in ov["volume_series"]))
+        self.assertTrue(any("Dec 20" in p["label"] for p in ov["volume_series"]))
+        self.assertFalse(
+            any(f["category"] == "Stopped reporting" and "308" in f["reason"] for f in ov["findings"])
+        )
+        self.assertTrue(
+            any("dated in the future" in f["title"] for f in ov["findings"])
+        )
 
         # Resolving a finding persists in DB
         first_finding = ov["findings"][0]

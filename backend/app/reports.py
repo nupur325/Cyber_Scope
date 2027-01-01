@@ -222,6 +222,11 @@ def _prepare_report_context(payload: GenerateReportRequest, request: Request, db
     actor_access = require_permission(actor_id, "view_logs", db)
     actor_user = db.query(User).filter(User.id == actor_id).first()
 
+    fmt = (payload.report_format or "PDF").strip().upper()
+    if fmt == "EXCEL":
+        fmt = "XLSX"
+    if fmt not in ("PDF", "XLSX", "HTML"):
+        raise HTTPException(status_code=400, detail="Choose 'PDF', 'XLSX' (Excel), or 'HTML' format.")
     overview = get_analysis_overview(
         request=request,
         range_key=payload.time_range,

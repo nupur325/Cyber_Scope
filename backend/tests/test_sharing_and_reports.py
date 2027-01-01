@@ -170,7 +170,7 @@ class TestSharingAndPdfExcelReports(unittest.TestCase):
         self.assertIn("alice_firewall.csv", summary_text)
         self.assertIn("Alice Analyst", summary_text)
 
-        # Generate Interactive Live Dashboard HTML report for that exact file
+        # Test Excel preview endpoint + dashboard_preview payload
         code_prev_x, prev_x = api_json(
             "POST",
             "/api/reports/preview-excel",
@@ -213,6 +213,7 @@ class TestSharingAndPdfExcelReports(unittest.TestCase):
             ["Critical", "High", "Medium", "Low"],
         )
 
+        # Generate Interactive Live Dashboard HTML report for that exact file
         code_html, html_headers, html_bytes = api_raw(
             "POST",
             "/api/reports/generate",

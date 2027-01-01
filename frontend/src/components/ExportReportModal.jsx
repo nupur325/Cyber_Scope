@@ -10,11 +10,14 @@ function ExportReportModal({
   onClose,
   timeRange = '7d',
   targetUserId = null,
+  initialUploadId = '',
   uploads = [],
   onExportComplete,
 }) {
   const [format, setFormat] = useState('HTML');
-  const [selectedUploadId, setSelectedUploadId] = useState('');
+  const [selectedUploadId, setSelectedUploadId] = useState(
+    initialUploadId ? String(initialUploadId) : '',
+  );
   const [reportTitle, setReportTitle] = useState('');
   const [saveToDb, setSaveToDb] = useState(true);
   const [submitting, setSubmitting] = useState(false);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
@@ -20,6 +20,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import DatasetSwitcher from '../components/DatasetSwitcher';
 import ScopeSwitcher from '../components/ScopeSwitcher';
 import { apiRequest } from '../utils/api';
 import '../styles/pages.css';
@@ -111,7 +112,9 @@ function getSeverityPillClass(severity) {
 
 function Analysis() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const [scopeKey, setScopeKey] = useState('all');
+  const [uploadId, setUploadId] = useState(() => searchParams.get('upload_id') || '');
   const [dateRange, setDateRange] = useState('7d');
   const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -121,13 +124,14 @@ function Analysis() {
 
   const targetUserId = scopeKey && scopeKey !== 'all' ? Number(scopeKey) : null;
   const userQueryParam = targetUserId ? `&target_user_id=${targetUserId}` : '';
+  const uploadQueryParam = uploadId ? `&upload_id=${encodeURIComponent(uploadId)}` : '';
 
-  const loadOverview = useCallback(async (rangeVal, uParam) => {
+  const loadOverview = useCallback(async (rangeVal, uParam, upParam) => {
     setLoading(true);
     setError('');
     try {
       const data = await apiRequest(
-        `/api/analysis/overview?range=${encodeURIComponent(rangeVal)}${uParam || ''}`,
+        `/api/analysis/overview?range=${encodeURIComponent(rangeVal)}${uParam || ''}${upParam || ''}`,
         { auth: true },
       );
       setOverview(data);
@@ -141,7 +145,7 @@ function Analysis() {
   useEffect(() => {
     let ignore = false;
     apiRequest(
-      `/api/analysis/overview?range=${encodeURIComponent(dateRange)}${userQueryParam}`,
+      `/api/analysis/overview?range=${encodeURIComponent(dateRange)}${userQueryParam}${uploadQueryParam}`,
       { auth: true },
     )
       .then((data) => {
@@ -156,7 +160,7 @@ function Analysis() {
     return () => {
       ignore = true;
     };
-  }, [dateRange, userQueryParam]);
+  }, [dateRange, userQueryParam, uploadQueryParam]);
 
   const handleToggleIssue = async (finding) => {
     const nextStatus = finding.status === 'Open' ? 'Resolved' : 'Open';
@@ -168,7 +172,7 @@ function Analysis() {
         auth: true,
         body: { status: nextStatus },
       });
-      await loadOverview(dateRange, userQueryParam);
+      await loadOverview(dateRange, userQueryParam, uploadQueryParam);
     } catch (err) {
       setError(err.message || 'Could not update issue status.');
     } finally {
@@ -210,20 +214,34 @@ function Analysis() {
         </div>
 
         <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
-          <ScopeSwitcher value={scopeKey} onChange={setScopeKey} />
+          <ScopeSwitcher
+            value={scopeKey}
+            onChange={(nextScope) => {
+              setScopeKey(nextScope);
+              setUploadId('');
+            }}
+          />
 
-          <label className="date-select-wrap" aria-label="Select analysis time range">
-            <Calendar size={17} aria-hidden="true" />
-            <select
-              className="date-select-control"
-              value={dateRange}
-              onChange={(e) => setDateRange(e.target.value)}
-            >
-              <option value="24h">Last 24 Hours</option>
-              <option value="7d">Last 7 Days</option>
-              <option value="30d">Last 30 Days</option>
-            </select>
-          </label>
+          <DatasetSwitcher
+            value={uploadId}
+            onChange={setUploadId}
+            targetUserId={targetUserId}
+          />
+
+          {!uploadId && (
+            <label className="date-select-wrap" aria-label="Select analysis time range">
+              <Calendar size={17} aria-hidden="true" />
+              <select
+                className="date-select-control"
+                value={dateRange}
+                onChange={(e) => setDateRange(e.target.value)}
+              >
+                <option value="24h">Last 24 Hours</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+              </select>
+            </label>
+          )}
         </div>
       </div>
 
