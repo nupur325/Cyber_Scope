@@ -4,7 +4,7 @@ export const API_BASE_URL = rawBaseUrl.replace(/\/+$/, '');
 const TOKEN_KEY = 'token';
 const REFRESH_TOKEN_KEY = 'refresh_token';
 const USER_KEY = 'user';
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const EMAIL_REGEX = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 let activeRefreshPromise = null;
 
 function getSessionStorage() {
@@ -81,7 +81,24 @@ export function clearAuthSession() {
 }
 
 export function isValidEmail(email) {
-  return EMAIL_REGEX.test((email || '').trim());
+  const clean = (email || '').trim();
+  if (!clean || clean.length > 254) return false;
+  const parts = clean.split('@');
+  if (parts.length !== 2) return false;
+  const [local, domain] = parts;
+  if (local.length < 1 || local.length > 64 || domain.length < 3 || domain.length > 253) {
+    return false;
+  }
+  if (local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) return false;
+  const labels = domain.split('.');
+  if (labels.length < 2) return false;
+  for (const label of labels) {
+    if (!label || label.length > 63 || label.startsWith('-') || label.endsWith('-')) {
+      return false;
+    }
+  }
+  return EMAIL_REGEX.test(clean);
 }
 
 export function getUtf8ByteLength(text) {
