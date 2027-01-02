@@ -3,7 +3,7 @@
 import unittest
 import uuid
 
-from tests.test_helpers import api_json, register_and_login
+from tests.test_helpers import api_json, api_raw, register_and_login
 
 
 class TestAuthenticationFlow(unittest.TestCase):
@@ -145,6 +145,60 @@ class TestAuthenticationFlow(unittest.TestCase):
 
         code_me, _ = api_json("GET", "/api/auth/me", token=new_login["access_token"])
         self.assertEqual(code_me, 200)
+
+    def test_strict_email_validation_anti_enumeration_and_rate_limiting(self):
+        # 1. Strict email validation rejects malformed emails
+        for bad_email in ("a..b@c.d", "user@-bad.com", "a@b.c", "user@bad-.com", ".lead@example.com"):
+            code_reg, _ = api_json(
+                "POST",
+                "/api/auth/register",
+                {
+                    "full_name": "Bad Email",
+                    "email": bad_email,
+                    "password": "Password123!",
+                    "confirm_password": "Password123!",
+                },
+            )
+            self.assertEqual(code_reg, 400, f"Expected 400 for invalid email {bad_email!r}")
+
+        # 2. Forgot password does not enumerate unknown emails (returns 200 + dummy challenge, no dev_otp)
+        unknown_email = f"ghost_{uuid.uuid4().hex[:8]}@cyberscope.local"
+        code_fp, fp_data = api_json("POST", "/api/auth/forgot-password", {"email": unknown_email})
+        self.assertEqual(code_fp, 200)
+        self.assertTrue(fp_data.get("otp_challenge"))
+        self.assertNotIn("dev_otp", fp_data)
+
+        # Wrong OTP against the dummy challenge returns generic 400 (never 404)
+        code_verify, verify_err = api_json(
+            "POST",
+            "/api/auth/verify-reset-otp",
+            {
+                "email": unknown_email,
+                "otp": "123456",
+                "otp_challenge": fp_data["otp_challenge"],
+            },
+        )
+        self.assertEqual(code_verify, 400)
+        self.assertIn("incorrect otp", verify_err.get("detail", "").lower())
+
+        # 3. Repeated failed logins trigger HTTP 429 with Retry-After header
+        target_email = f"ratelimit_{uuid.uuid4().hex[:8]}@cyberscope.local"
+        for _ in range(10):
+            code_fail, _ = api_json(
+                "POST",
+                "/api/auth/login",
+                {"email": target_email, "password": "WrongPassword123!"},
+            )
+            self.assertEqual(code_fail, 401)
+
+        code_429, headers_429, _ = api_raw(
+            "POST",
+            "/api/auth/login",
+            body={"email": target_email, "password": "WrongPassword123!"},
+        )
+        self.assertEqual(code_429, 429)
+        lower_headers = {k.lower(): v for k, v in headers_429.items()}
+        self.assertIn("retry-after", lower_headers)
 
 
 if __name__ == "__main__":

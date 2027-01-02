@@ -3,13 +3,14 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import (
-    EMAIL_REGEX,
     create_email_verify_token,
     hash_password,
+    is_valid_email,
     revoke_user_refresh_tokens,
     validate_password_rules,
 )
@@ -227,7 +228,7 @@ def create_managed_user(
 
     if not full_name:
         raise HTTPException(status_code=400, detail="Full name is required.")
-    if not email or not EMAIL_REGEX.match(email):
+    if not email or not is_valid_email(email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
 
     validate_password_rules(password, password)
@@ -255,6 +256,19 @@ def create_managed_user(
             raise HTTPException(status_code=400, detail="Company name is required for Admin registration.")
         if len(company_name) > 150:
             raise HTTPException(status_code=400, detail="Company name cannot exceed 150 characters.")
+        duplicate_company = (
+            db.query(UserAccess)
+            .filter(
+                UserAccess.role == "admin",
+                func.lower(func.trim(UserAccess.company_name)) == company_name.lower(),
+            )
+            .first()
+        )
+        if duplicate_company:
+            raise HTTPException(
+                status_code=400,
+                detail="A company with this name is already registered.",
+            )
 
     existing_user = db.query(User).filter(User.email == email).first()
     if existing_user:
@@ -372,6 +386,20 @@ def update_managed_user(
             raise HTTPException(status_code=400, detail="Company name cannot be empty.")
         if len(clean_company) > 150:
             raise HTTPException(status_code=400, detail="Company name cannot exceed 150 characters.")
+        duplicate_company = (
+            db.query(UserAccess)
+            .filter(
+                UserAccess.role == "admin",
+                UserAccess.user_id != target_user.id,
+                func.lower(func.trim(UserAccess.company_name)) == clean_company.lower(),
+            )
+            .first()
+        )
+        if duplicate_company:
+            raise HTTPException(
+                status_code=400,
+                detail="A company with this name is already registered.",
+            )
         target_access.company_name = clean_company
 
     cascaded_employees_count = 0

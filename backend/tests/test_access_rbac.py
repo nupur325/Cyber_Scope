@@ -75,6 +75,53 @@ class TestAccessAndInviteLifecycle(unittest.TestCase):
             adm_id = adm_res["user"]["id"]
             self.assertEqual(adm_res["user"]["company_name"], company_name)
 
+            # 3b. Duplicate company_name (case-insensitive / trimmed) is rejected on POST
+            code_dup_co, dup_co_err = api_json(
+                "POST",
+                "/api/access/users",
+                {
+                    "company_name": f"  {company_name.upper()}  ",
+                    "full_name": "Duplicate Owner",
+                    "email": f"dup_co_{uuid.uuid4().hex[:8]}@cyberscope.local",
+                    "password": "Password123!",
+                    "role": "admin",
+                },
+                token=sa_token,
+            )
+            self.assertEqual(code_dup_co, 400)
+            self.assertIn("already registered", dup_co_err.get("detail", "").lower())
+
+            # 3c. Duplicate company_name is rejected on PATCH rename (but own name is allowed)
+            second_company = f"Beta Cloud {uuid.uuid4().hex[:4]}"
+            code_adm2, adm2_res = api_json(
+                "POST",
+                "/api/access/users",
+                {
+                    "company_name": second_company,
+                    "full_name": "Rohan Verma",
+                    "email": f"adm2_rbac_{uuid.uuid4().hex[:8]}@cyberscope.local",
+                    "password": "Password123!",
+                    "role": "admin",
+                },
+                token=sa_token,
+            )
+            self.assertEqual(code_adm2, 201)
+            adm2_id = adm2_res["user"]["id"]
+            code_dup_patch, dup_patch_err = api_json(
+                "PATCH",
+                f"/api/access/users/{adm2_id}",
+                {"company_name": f" {company_name.lower()} "},
+                token=sa_token,
+            )
+            self.assertEqual(code_dup_patch, 400)
+            self.assertIn("already registered", dup_patch_err.get("detail", "").lower())
+            self.assertEqual(
+                api_json("PATCH", f"/api/access/users/{adm_id}", {"company_name": company_name}, token=sa_token)[0],
+                200,
+            )
+            # Clean up second company
+            self.assertEqual(api_json("DELETE", f"/api/access/users/{adm2_id}", token=sa_token)[0], 200)
+
             # Confirm Admin account if confirmation is required by default
             if adm_res["email_confirmation_required"]:
                 adm_token_setup = _extract_token(adm_res["email_status"]["preview"]["setup_link"])

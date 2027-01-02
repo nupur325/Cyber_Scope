@@ -6,6 +6,8 @@ import logging
 import os
 import re
 import secrets
+import threading
+import time
 import uuid
 
 import bcrypt
@@ -65,9 +67,103 @@ JWT_REMEMBER_DAYS = ACCESS_REMEMBER_DAYS
 OTP_EXPIRE_MINUTES = 10
 MAX_OTP_ATTEMPTS = 5
 MAX_BCRYPT_BYTES = 72
-EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+EMAIL_REGEX = re.compile(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$"
+)
 OTP_REGEX = re.compile(r"^\d{6}$")
 _OTP_FAILED_ATTEMPTS: dict[str, int] = {}
+
+# In-memory sliding-window rate limits for auth endpoints
+LOGIN_WINDOW_SECONDS = 300
+LOGIN_MAX_FAILURES_PER_ACCOUNT = 10
+LOGIN_MAX_FAILURES_PER_IP = 30
+FORGOT_WINDOW_SECONDS = 600
+FORGOT_MAX_PER_EMAIL = 5
+FORGOT_MAX_PER_IP = 20
+
+_RATE_LOCK = threading.Lock()
+_LOGIN_FAILURE_EVENTS: dict[str, list[float]] = {}
+_FORGOT_PASSWORD_EVENTS: dict[str, list[float]] = {}
+
+
+def is_valid_email(email: str) -> bool:
+    """Strict practical email validation without external dependencies."""
+    value = (email or "").strip()
+    if not value or len(value) > 254 or value.count("@") != 1:
+        return False
+    if not EMAIL_REGEX.match(value):
+        return False
+    local, domain = value.split("@", 1)
+    if not (1 <= len(local) <= 64) or not (3 <= len(domain) <= 253):
+        return False
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+    if ".." in domain:
+        return False
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    for label in labels:
+        if not (1 <= len(label) <= 63) or label.startswith("-") or label.endswith("-"):
+            return False
+    return True
+
+
+def _client_ip(request: Request) -> str:
+    if request.client and request.client.host:
+        return str(request.client.host)
+    return "unknown"
+
+
+def _prune_window(events: list[float], now: float, window_seconds: int) -> list[float]:
+    cutoff = now - window_seconds
+    return [ts for ts in events if ts > cutoff]
+
+
+def _check_rate_limit(
+    bucket: dict[str, list[float]],
+    key: str,
+    limit: int,
+    window_seconds: int,
+    detail: str,
+) -> None:
+    now = time.monotonic()
+    with _RATE_LOCK:
+        active = _prune_window(bucket.get(key, []), now, window_seconds)
+        if active:
+            bucket[key] = active
+        else:
+            bucket.pop(key, None)
+        if len(active) >= limit:
+            retry_after = max(1, int(window_seconds - (now - active[0])) + 1)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=detail,
+                headers={"Retry-After": str(retry_after)},
+            )
+
+
+def _record_rate_event(
+    bucket: dict[str, list[float]],
+    key: str,
+    window_seconds: int,
+) -> None:
+    now = time.monotonic()
+    with _RATE_LOCK:
+        if len(bucket) > 2000:
+            stale_keys = [
+                k for k, vals in bucket.items() if not _prune_window(vals, now, window_seconds)
+            ]
+            for stale_key in stale_keys:
+                bucket.pop(stale_key, None)
+        active = _prune_window(bucket.get(key, []), now, window_seconds)
+        active.append(now)
+        bucket[key] = active
+
+
+def _clear_rate_key(bucket: dict[str, list[float]], key: str) -> None:
+    with _RATE_LOCK:
+        bucket.pop(key, None)
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 
@@ -353,7 +449,7 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
     if not full_name:
         raise HTTPException(status_code=400, detail="Full name is required.")
 
-    if not email or not EMAIL_REGEX.match(email):
+    if not is_valid_email(email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
 
     validate_password_rules(password, confirm_password)
@@ -404,7 +500,7 @@ def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login")
-def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
+def login_user(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
     email = payload.email.strip().lower()
     password = payload.password
 
@@ -414,12 +510,34 @@ def login_user(payload: LoginRequest, db: Session = Depends(get_db)):
             detail="Email and password are required.",
         )
 
+    ip = _client_ip(request)
+    ip_key = f"ip:{ip}"
+    acct_key = f"acct:{ip}:{email}"
+    _check_rate_limit(
+        _LOGIN_FAILURE_EVENTS,
+        ip_key,
+        LOGIN_MAX_FAILURES_PER_IP,
+        LOGIN_WINDOW_SECONDS,
+        "Too many failed login attempts from this network. Please wait a few minutes and try again.",
+    )
+    _check_rate_limit(
+        _LOGIN_FAILURE_EVENTS,
+        acct_key,
+        LOGIN_MAX_FAILURES_PER_ACCOUNT,
+        LOGIN_WINDOW_SECONDS,
+        "Too many failed login attempts for this account. Please wait a few minutes and try again.",
+    )
+
     user = db.query(User).filter(User.email == email).first()
     if not user or not verify_password(password, user.password_hash):
+        _record_rate_event(_LOGIN_FAILURE_EVENTS, ip_key, LOGIN_WINDOW_SECONDS)
+        _record_rate_event(_LOGIN_FAILURE_EVENTS, acct_key, LOGIN_WINDOW_SECONDS)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
+
+    _clear_rate_key(_LOGIN_FAILURE_EVENTS, acct_key)
 
     access = get_or_create_user_access(user, db)
     if not access.is_active:
@@ -570,18 +688,65 @@ def create_otp_challenge_token(user: User, otp_code: str) -> str:
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
+def _create_dummy_otp_challenge(email: str) -> str:
+    """Create a structurally identical challenge token for non-existent emails to prevent enumeration."""
+    jti = secrets.token_urlsafe(16)
+    dummy_pw_fp = hashlib.sha256(secrets.token_bytes(32)).hexdigest()[:16]
+    dummy_mac = hmac.new(
+        JWT_SECRET.encode("utf-8"),
+        f"dummy:{email}:{jti}:{secrets.token_hex(16)}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    payload = {
+        "sub": "0",
+        "email": email,
+        "jti": jti,
+        "pw_fp": dummy_pw_fp,
+        "otp_mac": dummy_mac,
+        "purpose": "password_reset_otp",
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=OTP_EXPIRE_MINUTES),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+
 @router.post("/forgot-password")
-def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
+def forgot_password(payload: ForgotPasswordRequest, request: Request, db: Session = Depends(get_db)):
     email = payload.email.strip().lower()
-    if not email or not EMAIL_REGEX.match(email):
+    if not is_valid_email(email):
         raise HTTPException(status_code=400, detail="Please enter a valid email address.")
+
+    ip = _client_ip(request)
+    ip_key = f"ip:{ip}"
+    email_key = f"email:{ip}:{email}"
+    _check_rate_limit(
+        _FORGOT_PASSWORD_EVENTS,
+        ip_key,
+        FORGOT_MAX_PER_IP,
+        FORGOT_WINDOW_SECONDS,
+        "Too many password reset requests from this network. Please wait a few minutes and try again.",
+    )
+    _check_rate_limit(
+        _FORGOT_PASSWORD_EVENTS,
+        email_key,
+        FORGOT_MAX_PER_EMAIL,
+        FORGOT_WINDOW_SECONDS,
+        "Too many password reset requests for this email. Please wait a few minutes and try again.",
+    )
+    _record_rate_event(_FORGOT_PASSWORD_EVENTS, ip_key, FORGOT_WINDOW_SECONDS)
+    _record_rate_event(_FORGOT_PASSWORD_EVENTS, email_key, FORGOT_WINDOW_SECONDS)
 
     user = db.query(User).filter(User.email == email).first()
     if not user:
-        raise HTTPException(
-            status_code=404,
-            detail="No account found with this email address.",
-        )
+        return {
+            "message": (
+                f"If an account exists for {email}, a 6-digit OTP has been sent. "
+                f"Check your inbox (valid for {OTP_EXPIRE_MINUTES} minutes)."
+            ),
+            "email": email,
+            "otp_challenge": _create_dummy_otp_challenge(email),
+            "email_sent": True,
+            "expires_in_minutes": OTP_EXPIRE_MINUTES,
+        }
 
     otp_code = f"{secrets.randbelow(900000) + 100000}"
     otp_challenge = create_otp_challenge_token(user, otp_code)
@@ -593,7 +758,8 @@ def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db
     )
 
     msg = (
-        f"A 6-digit OTP has been sent to {user.email}. Check your inbox (valid for {OTP_EXPIRE_MINUTES} minutes)."
+        f"If an account exists for {user.email}, a 6-digit OTP has been sent. "
+        f"Check your inbox (valid for {OTP_EXPIRE_MINUTES} minutes)."
         if email_res["sent"]
         else f"6-digit OTP generated for {user.email}. {email_res['detail']}"
     )
@@ -649,9 +815,22 @@ def verify_reset_otp(payload: VerifyResetOtpRequest, db: Session = Depends(get_d
             detail="Too many incorrect OTP attempts. Please request a new OTP.",
         )
 
-    user = db.query(User).filter(User.id == user_id).first()
+    user = db.query(User).filter(User.id == user_id).first() if user_id > 0 else None
     if not user:
-        raise HTTPException(status_code=404, detail="User account not found.")
+        if len(_OTP_FAILED_ATTEMPTS) > 500:
+            _OTP_FAILED_ATTEMPTS.clear()
+        failed_count += 1
+        _OTP_FAILED_ATTEMPTS[jti] = failed_count
+        remaining = MAX_OTP_ATTEMPTS - failed_count
+        if remaining <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Too many incorrect OTP attempts. Please request a new OTP.",
+            )
+        raise HTTPException(
+            status_code=400,
+            detail=f"Incorrect OTP. {remaining} attempt(s) remaining.",
+        )
 
     current_pw_fp = _password_fingerprint(user.password_hash)
     if current_pw_fp != pw_fp:
